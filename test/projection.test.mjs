@@ -1,0 +1,246 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { PLAN_PROJECTION_KEY, PLAN_TOOL_NAME } from '../lib/plan.js'
+import {
+  applyPlanEvent,
+  createPlanProjectionDefinition,
+  createPlanState,
+  planView,
+} from '../lib/projection.js'
+import { callEvent, event, planArgs, resultEvent } from './helpers.mjs'
+
+function fold(events, state = createPlanState()) {
+  for (const item of events) state = applyPlanEvent(state, item)
+  return state
+}
+
+test('the definition shape matches the session projection contract', () => {
+  const definition = createPlanProjectionDefinition()
+  assert.equal(definition.key, PLAN_PROJECTION_KEY)
+  assert.equal(definition.stateVersion, 1)
+  assert.deepEqual(definition.init(), createPlanState())
+  assert.equal(definition.wire.summary, false)
+  assert.equal(typeof definition.apply, 'function')
+  assert.equal(typeof definition.wire.view, 'function')
+  const state = fold([])
+  const view = definition.wire.view(state)
+  assert.equal(view.hasPlan, false)
+  assert.equal(view.status, 'idle')
+  assert.equal(view.active, null)
+  assert.equal(definition.wire.viewSchema.parse(view), view)
+})
+
+test('a plan becomes current only after a successful tool result', () => {
+  const started = event('turn/start', { turn: 1 }, 1_000)
+  let state = fold([started])
+  const planning = { ...planView(state), turnActive: true }
+  assert.equal(planning.hasPlan, false)
+  assert.equal(planning.status, 'idle')
+  assert.equal(planView(state).approval, null)
+
+  const args = planArgs()
+  state = applyPlanEvent(state, callEvent(PLAN_TOOL_NAME, args, 'plan-1', 1_100))
+  let view = planView(state)
+  assert.equal(view.hasPlan, false)
+  assert.equal(view.status, 'idle')
+  assert.equal(view.active.name, PLAN_TOOL_NAME)
+  assert.equal(view.active.target, '')
+  assert.equal(state.pendingPlans.length, 1)
+
+  state = applyPlanEvent(state, resultEvent('plan-1', false, 1_200))
+  view = planView(state)
+  assert.equal(view.hasPlan, true)
+  assert.equal(view.approval, 'pending')
+  assert.equal(view.planId, 'plan:plan-1')
+  assert.equal(view.title, 'Ship the plan')
+  assert.equal(view.nodes.length, 3)
+  assert.equal(view.status, 'running')
+  assert.equal(view.turnNumber, 1)
+  assert.equal(view.turnActive, true)
+  assert.equal(view.inProgressTitle, 'Ship the plan')
+  assert.equal(view.nextPendingTitle, 'Inspect the code')
+  assert.equal(view.active, null)
+  assert.deepEqual(view.progress, { total: 3, completed: 0, inProgress: 1, pending: 2, blocked: 0, percent: 0 })
+  assert.equal(view.updatedAt, 1_200)
+})
+
+test('approval state follows the latest successful plan and legacy plans remain readable', () => {
+  let state = fold([
+    event('turn/start', { turn: 1 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, planArgs(), 'proposal', 1_100),
+    resultEvent('proposal', false, 1_200),
+  ], createPlanState())
+  assert.equal(planView(state).approval, 'pending')
+  assert.equal(state.plan.approval, 'pending')
+
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, planArgs({ approval: 'approved' }), 'confirmed', 1_300),
+    resultEvent('confirmed', false, 1_400),
+  ], state)
+  assert.equal(planView(state).approval, 'approved')
+  assert.equal(state.plan.approval, 'approved')
+
+  const legacyPlan = { ...state.plan, approval: undefined }
+  const legacyState = { ...state, plan: legacyPlan }
+  assert.equal(planView(legacyState).approval, 'approved')
+
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, planArgs({ approval: 'pending', title: 'A materially different approach' }), 'revision', 1_500),
+    resultEvent('revision', false, 1_600),
+  ], state)
+  assert.equal(planView(state).approval, 'pending')
+  assert.equal(state.plan.approval, 'pending')
+
+  state = applyPlanEvent(state, event('turn/start', { turn: 2 }, 2_000))
+  assert.equal(planView(state).approval, null)
+})
+
+test('failed or malformed plan attempts never replace the last good plan', () => {
+  let state = fold([
+    event('turn/start', { turn: 1 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, planArgs(), 'good', 1_100),
+    resultEvent('good', false, 1_200),
+  ], createPlanState())
+  const before = planView(state)
+  assert.equal(before.hasPlan, true)
+
+  // Failed update with a different tree: the call is visible as activity, then discarded.
+  const rejected = planArgs({ title: 'Should not land' })
+  state = applyPlanEvent(state, callEvent(PLAN_TOOL_NAME, rejected, 'bad', 1_300))
+  assert.equal(planView(state).active.name, PLAN_TOOL_NAME)
+  state = applyPlanEvent(state, resultEvent('bad', true, 1_400))
+  let view = planView(state)
+  assert.equal(view.planId, before.planId)
+  assert.equal(view.title, before.title)
+  assert.equal(view.active, null)
+
+  // Malformed arguments fail validation in the projection before commit.
+  state = applyPlanEvent(state, callEvent(PLAN_TOOL_NAME, { title: 'Broken', nodes: [] }, 'malformed', 1_500))
+  state = applyPlanEvent(state, resultEvent('malformed', true, 1_600))
+  view = planView(state)
+  assert.equal(view.planId, before.planId)
+  assert.equal(view.title, before.title)
+
+  // Failed non-plan activity never touches the plan.
+  state = applyPlanEvent(state, callEvent('read', { file_path: '/tmp/a.txt' }, 'read-1', 1_700))
+  assert.equal(planView(state).active.target, 'a.txt')
+  state = applyPlanEvent(state, resultEvent('read-1', true, 1_800))
+  assert.equal(planView(state).active, null)
+  assert.equal(planView(state).planId, before.planId)
+})
+
+test('progress, active tool and lifecycle states track the session', () => {
+  let state = fold([event('turn/start', { turn: 1 }, 1_000)])
+  const running = planArgs({
+    nodes: [
+      { id: 'a', title: 'Inspect', status: 'completed' },
+      { id: 'b', title: 'Build', status: 'in_progress' },
+      { id: 'c', title: 'Verify', status: 'blocked', note: 'Needs credentials' },
+    ],
+  })
+  state = fold([callEvent(PLAN_TOOL_NAME, running, 'p1', 1_100), resultEvent('p1', false, 1_200)], state)
+  let view = planView(state)
+  assert.equal(view.progress.percent, 33)
+  assert.equal(view.progress.blocked, 1)
+  assert.equal(view.inProgressTitle, 'Build')
+  assert.equal(view.nextPendingTitle, null)
+
+  // Tool call events from real logs carry arguments as a JSON string.
+  state = applyPlanEvent(state, callEvent('read', { file_path: 'C:\\repo\\src\\index.js' }, 'r1', 1_300))
+  view = planView(state)
+  assert.deepEqual(view.active, { callId: 'r1', name: 'read', target: 'index.js', startedAt: 1_300 })
+  assert.equal(view.status, 'running')
+  state = applyPlanEvent(state, resultEvent('r1', false, 1_400))
+  assert.equal(planView(state).active, null)
+
+  const done = planArgs({ nodes: [{ id: 'a', title: 'Only', status: 'completed' }] })
+  state = fold([callEvent(PLAN_TOOL_NAME, done, 'p2', 1_500), resultEvent('p2', false, 1_600)], state)
+  view = planView(state)
+  assert.equal(view.status, 'complete')
+  assert.equal(view.progress.percent, 100)
+
+  state = applyPlanEvent(state, event('turn/end', { turn: 1 }, 1_700))
+  view = planView(state)
+  assert.equal(view.status, 'complete')
+  assert.equal(view.turnActive, false)
+  assert.equal(view.hasPlan, true)
+
+  // A new task starts with a clean tree and no activity.
+  state = applyPlanEvent(state, event('turn/start', { turn: 2 }, 2_000))
+  view = planView(state)
+  assert.equal(view.hasPlan, false)
+  assert.equal(view.turnNumber, 2)
+  assert.equal(view.turnActive, true)
+  assert.equal(view.nodes.length, 0)
+  assert.equal(view.active, null)
+})
+
+test('an interrupted turn keeps an incomplete plan and reports it as stopped', () => {
+  let state = fold([
+    event('turn/start', { turn: 4 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, planArgs(), 'p', 1_100),
+    resultEvent('p', false, 1_200),
+    event('turn/end', { turn: 4 }, 1_300),
+  ])
+  const view = planView(state)
+  assert.equal(view.status, 'stopped')
+  assert.equal(view.hasPlan, true)
+  assert.equal(view.turnActive, false)
+  assert.equal(view.active, null)
+})
+
+test('view is cached per state and unchanged events preserve state reference', () => {
+  const state = createPlanState()
+  assert.equal(planView(state), planView(state))
+  assert.equal(applyPlanEvent(state, { type: 'message/delta', data: {} }), state)
+  assert.equal(applyPlanEvent(state, event('turn/end', { turn: 1 }, 1_000)), state)
+  const next = applyPlanEvent(state, event('turn/start', { turn: 1 }, 1_000))
+  assert.notEqual(next, state)
+  assert.notEqual(planView(next), planView(state))
+})
+
+test('step detail, required tools and substeps survive the success commit into the view', () => {
+  const detailed = planArgs({
+    nodes: [{
+      id: 'build',
+      title: 'Build the expandable step',
+      status: 'in_progress',
+      detail: 'Render the detailed panel under each step.',
+      tools: ['apply_patch', 'read'],
+      substeps: [
+        { title: 'Read the tree renderer', tool: 'read', detail: 'Locate PlanBranch and the CSS row selectors.' },
+        { title: 'Patch the component and styles', tool: 'apply_patch' },
+        { title: 'Run the test suite', tool: 'pwsh' },
+      ],
+    }],
+  })
+  let state = fold([
+    event('turn/start', { turn: 1 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, detailed, 'details-1', 1_100),
+  ])
+  assert.equal(planView(state).hasPlan, false)
+  state = applyPlanEvent(state, resultEvent('details-1', false, 1_200))
+  const view = planView(state)
+  assert.equal(view.hasPlan, true)
+  assert.deepEqual(view.nodes[0], {
+    id: 'build',
+    title: 'Build the expandable step',
+    status: 'in_progress',
+    detail: 'Render the detailed panel under each step.',
+    tools: ['apply_patch', 'read'],
+    substeps: [
+      { title: 'Read the tree renderer', tool: 'read', detail: 'Locate PlanBranch and the CSS row selectors.' },
+      { title: 'Patch the component and styles', tool: 'apply_patch' },
+      { title: 'Run the test suite', tool: 'pwsh' },
+    ],
+  })
+
+  // A failed replacement keeps the detailed plan that was already committed.
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, { title: 'Broken replacement', nodes: [{ id: 'x', title: 'X', status: 'pending', detail: 42 }] }, 'details-2', 1_300),
+    resultEvent('details-2', true, 1_400),
+  ], state)
+  assert.equal(planView(state).planId, 'plan:details-1')
+  assert.equal(planView(state).nodes[0].substeps.length, 3)
+})

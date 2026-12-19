@@ -1,0 +1,15 @@
+# Dependencies and local runtime state
+node_modules/
+.dsh/
+
+# Test and coverage artifacts
+coverage/
+*.log
+
+# Local tooling and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.tmp
+*.swp

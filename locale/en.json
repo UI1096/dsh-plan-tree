@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Task plan tree",
+    "description": "See how the AI intends to execute a task: a live, expandable plan tree in the right sidebar shows each step, the tools involved, and the action in progress. Confirm once before work starts; after that, it proceeds within the approved scope and checks back only for a major deviation or a missing resource."
+  }
+}

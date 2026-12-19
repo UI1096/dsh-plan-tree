@@ -1,0 +1,3 @@
+- insert:
+    - id: plan-tree
+      name: '@local/dsh-plan-tree'

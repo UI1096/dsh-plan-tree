@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="plan-tree-bg" x1="6" y1="3" x2="56" y2="63" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5b8bff"/>
+      <stop offset="1" stop-color="#2a56d8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#plan-tree-bg)"/>
+  <path d="M32 20.2v10M16 43.5v-7.8c0-3.7 2.9-6.5 6.4-6.5h19.2c3.5 0 6.4 2.8 6.4 6.5v7.8" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="15.5" r="5.2" fill="#ffffff"/>
+  <circle cx="16" cy="48.5" r="5.2" fill="#ffffff"/>
+  <circle cx="48" cy="48.5" r="5.2" fill="#ffffff"/>
+</svg>
