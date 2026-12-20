@@ -1,6 +1,6 @@
 # 设计说明 · dsh-plan-tree
 
-面向 DSH `0.3.0-rc.4`（桌面 profile）。目标是让每个动手任务**先展示打算怎么执行、确认一次、获批后在范围内直接做、只在重大偏离或缺前置条件时再确认**，全程保持精简可见，同时不引入构建链、第三方依赖或额外数据库。
+面向 DSH `0.3.0-rc.4`（桌面 profile）。目标是让每个动手任务**先展示打算怎么执行、确认一次、获批后在范围内直接做、只在重大偏离或缺前置条件时再确认**，全程保持精简可见。每个步骤还显示预估与已用/实际用时，超时只提示原因、绝不成为审批闸门。实现不引入构建链、第三方依赖或额外数据库。
 
 ## 1. 架构总览
 
@@ -11,7 +11,7 @@
 plan_tree（phase: pending → 用户确认 → phase: approved）
    │ 成功的 tool/result
    ▼
-session 事件日志 ──► sessionProjections(plan_tree) ──► wire view (version 2)
+session 事件日志 ──► sessionProjections(plan_tree) ──► wire view (version 3)
    tool/call、tool/result                               │
    turn/start、turn/end                                ▼
                                              右侧栏 <PlanPanel/>
@@ -22,9 +22,10 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 - **唯一事实来源是 DSH 的会话日志。** 宿主不维护额外数据库；插件重载或页面刷新后，投影从日志重放出同样的计划、审批态与活动。
 - **宿主入口** `index.js`：注册 session projection、`plan_tree` 工具、系统提示段和工具守卫。
-- **投影** `lib/projection.js`：纯状态机，把日志事件折叠成适合侧栏消费的 JSON 视图。
+- **投影** `lib/projection.js`：纯状态机，把日志事件折叠成适合侧栏消费的 JSON 视图（含每步计时）。
+- **计时** `lib/timing.js`：无副作用纯函数，负责累计/冻结/恢复计时、计算超时及提醒模型补原因。
 - **浏览器入口** `client.js`：通过 DSH 客户端模块加载器注册右侧栏标签页，读取 `useProjection('plan_tree')`，并负责样式、文案、自动打开。
-- **共享校验与摘要** `lib/plan.js`、`lib/activity.js`、`lib/guard.js` 都不依赖 DSH 运行时，可独立单测。
+- **共享校验与摘要** `lib/plan.js`、`lib/activity.js`、`lib/timing.js`、`lib/guard.js` 都不依赖 DSH 运行时，可独立单测。
 
 ## 2. 主机端
 
@@ -36,21 +37,24 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 4. `ctx.systemPrompt.section({ name: 'plan-tree:policy', order: 510, interpolate: false, text })`：告诉模型先展示、向用户确认、获批后直接做、只对重大偏离/缺条件再次确认。
 5. `ctx.tools.guard(exec => ...)`：在执行工具前基于当前 session 状态判定。
 
-`plan_tree.execute(args)` 同步返回规范化结果 `{ title, approval, nodes, counts }`；`PlanValidationError` 被转换成带 `Invalid plan_tree input:` 前缀的普通错误。输出的 `render` 根据审批态生成简短文本：
+`plan_tree.execute(args, exec)` 同步返回规范化结果 `{ title, approval, nodes, counts, overdueReview }`；`PlanValidationError` 被转换成带 `Invalid plan_tree input:` 前缀的普通错误。`overdueReview` 只包含“此前实际用时已超出预估、修订中仍未给原因且节点仍存在”的条目，用于下一次计划更新的软提醒；它不影响返回计划、审批状态或守卫。输出的 `render` 根据审批态生成简短文本，并可能附上 `Time check: ...`：
 
 - 新保存的待确认方案：说明保存成功、步骤数、尚未执行；请向用户简要说明方案并等待明确确认，得到同意后再以同一方案 `approval:"approved"` 更新，期间不要执行工作工具。
 - 已确认且无受阻：说明保存成功、完成计数；告诉模型用户已确认该思路，可在该范围内直接执行，常规命令和参数无需再次询问；仅重大偏离或缺少必要资源时才停下修订并再次确认。
 - 含受阻步骤：说明方案已保存但尚有受阻步骤，工作工具保持锁定；向用户解释缺失/变化并给出可选办法，等待决定后再以无受阻的 `approval:"approved"` 修订继续。
+- 超时且缺少原因：在上述文本后追加 `Time check: …`，列出步骤、实际/预估/超出分钟数，要求模型**在下次 `plan_tree` 更新时**补写基于事实的 `overdueReason`，并明确不得因超时停下、请求确认或更改审批/状态。原因已写、耗时未超或取不到遥测时不追加。
 
 ### 节点、审批与步骤详情
 
 - 顶层字段：必填 `title`、`nodes`；可选 `approval: "pending" | "approved"`，默认 `"pending"`。其他取值或未知顶层字段报错。规范化输出总是带显式 `approval`。
 - **新方案必须从 `pending` 开始**：表示“这是打算怎么执行的方案，尚未获批”，所有步骤通常为 `pending`。展示计划本身是只读操作，不调用工作工具。
 - **`approved` 是模型对“用户已明确同意此方案”的事实声明**：仅在用户明确确认后以同一方案写入；它只打开本轮已确认方向内的常规执行，不抹除后续受阻闸门，也不跨回合永久有效。
-- 节点必填 `id`、`title`、`status`，可选 `parent`、`note`、`detail`、`tools`、`substeps`：
+- 节点必填 `id`、`title`、`status`、`estimateMinutes`（新输入 schema；旧日志无此字段仍可读），可选 `parent`、`note`、`detail`、`tools`、`substeps`、`overdueReason`：
   - `detail`：做什么。最多 1000 字；
   - `tools`：执行该步骤所需的真实 DSH 工具名数组。最多 12 个，每个最多 64 字，规范化时去重并保持顺序；
   - `substeps`：怎么做。最多 12 个有序动作，每项为 `{ title, tool?, detail? }`；`title` 必填且最多 160 字，`tool` 最多 64 字，`detail` 最多 600 字。
+  - `estimateMinutes`：步骤的粗略预估耗时（分钟），正有限数，范围 `0.01–1440`，规范化为最多两位小数。它是工作量预期，不是审批条件；为了兼容 DSH 实际注册使用的 JSON Schema 子集，公开 schema 只声明 `type: 'number'`，范围在规范化层强制校验。
+  - `overdueReason`：可选事实说明，最多 500 字；只有实际超出预估后才填写。空白丢弃、超长或非字符串拒绝；后续更新省略时保留之前已记录的原因。
 - 子步骤和子节点职责不同：`substeps` 是只读的具体动作清单，不单独计入进度；需要独立状态、百分比或层级展示的阶段仍用带 `id` / `status` / `parent` 的节点。
 - `detail`、`tools`、`substeps` 都是可选字段，旧计划和只填必填字段的调用保持兼容。字符串空白会归一化，空的可选值会被丢弃。节点、子步骤和顶层对象都拒绝未知字段；非法类型、过长文本或数量超限返回明确错误，不发布失败计划。
 - 同一套属性定义同时放入 `PLAN_PARAMETERS_SCHEMA` 与 `PLAN_OUTPUT_SCHEMA`，工具描述与策略文本明确要求模型：给每个步骤写清做什么、列出真实 DSH 工具名、给多个具体动作的步骤添加有序 `substeps`。
@@ -69,6 +73,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
   plan: null,              // 当前已成功提交的计划，含 approval
   pendingPlans: [],        // 已发出调用、等待成功结果的候选计划 { callId, plan }
   calls: [],               // 尚未收到结果的活动调用 { callId, name, target, startedAt }
+  timers: [],              // 每个节点的累计计时记录（见 timing.js）
+  observedAt: null,        // 最近有意义事件的 time，供视图计算实时用时
 }
 ```
 
@@ -76,10 +82,10 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 | 事件 | 行为 |
 | --- | --- |
-| `turn/start` | 重置为新一轮：清空旧计划、待定计划、活动调用；`turnActive=true`，记录起始时间 |
-| `turn/end` | 停止活动调用并清空候选；**保留最后一份 plan**，供界面显示“已暂停/已完成”及历史进度 |
+| `turn/start` | 重置为新一轮：清空旧计划、待定计划、活动调用和旧计时；`turnActive=true`，记录起始时间 |
+| `turn/end` | 停止活动调用并清空候选；冻结仍在 `in_progress` 的计时（`settleTimings`）；**保留最后一份 plan**，供界面显示“已暂停/已完成”及历史进度 |
 | `tool/call` | 解析 JSON 参数字符串，生成活动调用（名称 + 一行目标摘要）；若是 `plan_tree`，额外校验并放入 `pendingPlans`（无效输入不放入） |
-| `tool/result` | 根据 `message.toolCallId` 清除对应活动调用与候选；仅当候选存在且 `message.isError !== true` 时，用该候选替换当前计划（包括 `approval`），生成 `id: "plan:<callId>"` |
+| `tool/result` | 根据 `message.toolCallId` 清除对应活动调用与候选；仅当候选存在且 `message.isError !== true` 时，先用 `snapshotTimings` 结算旧计时并对新节点快照计时，再用该候选替换当前计划（包括 `approval`），生成 `id: "plan:<callId>"` |
 
 边界行为：
 
@@ -94,7 +100,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 ```js
 {
-  version: 2,
+  version: 3,
   hasPlan: true,
   approval: 'pending' | 'approved' | null,
   planId: 'plan:<callId>',
@@ -104,6 +110,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
   turnNumber, turnActive,
   inProgressTitle, nextPendingTitle,   // 首个对应状态的节点标题
   active: { callId, name, target, startedAt } | null,
+  timings: [{ id, estimateMs, actualMs, active, overdue, overdueMs, overdueReason, startedAt, endedAt, observedAt }],
+  observedAt,                           // 未变化事件重放保持同值，客户端每秒加 live delta
   updatedAt
 }
 ```
@@ -122,7 +130,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 百分比 = `round(completed / total * 100)`，只按节点数计算，与层级无关。审批态和受阻态独立于 `status`，避免把“等待确认/被阻塞但回合仍活跃”误显示为正在执行。
 
-投影注册定义使用 `stateVersion: 1`、`viewSchema` 的 `version` 为 2，`wire.view = planView`，`wire.summary = false`。注册返回的句柄提供 `stateOf(session)`，供守卫读取内部状态。
+投影注册定义使用 `stateVersion: 2`、`viewSchema` 的 `version` 为 3，`wire.view = planView`，`wire.summary = false`。注册返回的句柄提供 `stateOf(session)`，供守卫和工具读取内部状态。
 
 ## 3. “先展示、确认一次、范围内放行、偏离再确认”守卫
 
@@ -178,7 +186,21 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - “是否重大偏离/是否已有本地编译器”是理解与工程判断，不是守卫可判定的谓词；提示词给清晰边界、工具要求模型写清 `detail/tools/note`，用户能从侧栏看到依据。真正的强制只在明确的计划状态上。
 - 所有模型输出、文件写入与命令仍受 DSH 自身的权限、审批与沙箱约束；本插件不会授予额外系统权限。
 
-## 4. 活动摘要
+## 4. 每步耗时、实时增长与超时原因
+
+`lib/timing.js` 只用纯函数处理可序列化的计时记录，所有时间都取自 DSH 事件时间或实际的 `Date.now()`；浏览器渲染快慢不会反过来改变计时数据。
+
+- **预估**：节点 `estimateMinutes` × 60,000 得到 `estimateMs`。公开 JSON Schema 只声明 `type: number`（DSH 支持的是受限 schema 子集，实测加入 `minimum`/`maximum` 会让整个插件激活失败）；`normalizePlan` 在运行时强制正有限数、范围和小数位，输出保留两位小数。
+- **内部计时记录**：`{ id, startedAt, activeSince, endedAt, accumulatedMs, overdueReason }`。`startedAt` 是第一次进入 `in_progress` 的提交时间，`activeSince` 只在正在计时时非空；`accumulatedMs` 是此前已经结算的活跃时长。
+- **开始与暂停/恢复**：每次成功的 `plan_tree` 提交时，若旧记录还有打开区间，先把 `commitTime - activeSince` 结算进 `accumulatedMs`，再按新状态快照。`in_progress` 节点保留原 `startedAt`/累计值并重新设置 `activeSince=now`；离开 `in_progress` 后区间关闭并保留累计；以后再进入则从原累计继续。`pending` 不会仅因计划存在就产生虚假耗时；直接从 `pending` 变 `completed`/`blocked` 只记录结束时间，不编造从未观测到的活跃时长。
+- **回合结束**：`turn/end` 调用 `settleTimings` 冻结仍在 `in_progress` 的节点，幂等；`turn/start` 开新回合时清空旧计时和旧计划。失败、畸形或被拒绝的 `plan_tree` 不提交快照，也不重置计时。
+- **对外派生**：`buildTimingView(nodes, timers, observedAt)` 计算 `actualMs = accumulatedMs + (observedAt - activeSince)`（仅当区间打开且节点仍为进行中），并给出 `estimateMs`、`active`、`overdue = actualMs > estimateMs`、`overdueMs = max(0, actualMs - estimateMs)`、`overdueReason`（仅接受非空字符串；否则 null）、`startedAt/endedAt/observedAt`。旧节点缺少预估或没有计时记录时相应字段为 null；不会推测实际耗时。
+- **实时刷新**：投影视图的 `observedAt` 是最近提交事件的时间。浏览器用该快照的 `actualMs` 加上 `Date.now() - observedAt`（仅活动节点）并每秒重绘，所以两次工具调用之间数字仍在跳动；服务端无需每秒写日志。回合停止、步骤完成或页面刷新后重放得到一致的冻结数据。
+- **超时的因果说明**：`overdueReason` 是节点可选字段，写入后进入计时记录；后续更新省略时保留。`overdueReview(previousNodes, timers, nextNodes, at)` 只在提交新计划**之前**检查旧累计：若某节点已超时、仍无原因且仍存在于修订后的计划中，则回报 `{ id, title, estimateMinutes, actualMinutes, overdueMinutes }`。若这次提交带了原因，或已删掉该节点，则不提醒。`index.js` 把结果显示为 `Time check` 软提醒；它不修改 `approval`、`status`、节点或守卫状态。
+- **文案与回退**：进行中/完成显示「已用 …」；完成后详情用「实际用时」；超时标题行显示「超时 …」和「超时原因 …」，详情用「超出预估」。没有原因时显示「尚未说明，等待 DSH 补充。」而不是编造原因。时长格式化使用中文/英文单位，超过一小时显示小时与分钟，保留必要的秒以便看出实时跳动。
+- **边界**：计时只累计“已提交计划中标记为 in_progress”的墙钟时间，并不能测量模型在提交首个计划前的隐藏思考，也无法辨别并行工作是否应分摊给多个进行中节点；因此它是用户可见的进度预期，不是计费或精确性能剖析。等待用户授权时模型通常把节点标为 pending，因而这段时间不计入。
+
+## 5. 活动摘要
 
 `formatToolTarget(name, args)` 只读取已保存的工具参数，提取一行最多 80 字符（按 Unicode 字符截断）的目标：
 
@@ -193,7 +215,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 摘要永不在面板里输出原始参数 JSON 或长命令正文。注意：工具名本身与经过控制的短目标属于会话过程元数据，仍会出现在界面中；若任务涉及敏感路径，可关闭该侧栏页签，但活动摘要仍由投影计算（仅本地，不发网络请求）。
 
-## 5. 浏览器端
+## 6. 浏览器端
 
 `client.js` 是普通脚本（无 ESM import、无 JSX、无打包步骤），通过 `window.__ModuleLoader__.load` 注册模块，工厂中 `require('react')` 使用主机提供的 React。它导出一个 Cordis 客户端插件：
 
@@ -207,7 +229,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - **样式**：`ctx.effect` 注入带固定 id 的 `<style>`，卸载时移除；设计令牌映射到 DSH 的 CSS 变量，支持明暗主题，指定 `prefers-reduced-motion` 时关闭动画。
 - **本地化**：`ctx.locale.register('planTree', {...})`，内置完整中文与英文；其它语言码暂时回退英文。`locale/*.json` 仅用于插件管理页的标题与介绍。
 - **侧栏页签**：`sidebarRightTabs.register({ id: '@local/dsh-plan-tree', kind: 'plan-tree', priority: 'extension', title, guide })`，再通过 `ctx.slots.inject('sidebar.right.pane.tab', ...)` 注册 `PlanPanel`。
-- **状态源**：`useProjection('plan_tree')`；未加载时为 `undefined`，显示骨架屏而不是空计划。
+- **状态源**：`useProjection('plan_tree')`；未加载时为 `undefined`，显示骨架屏而不是空计划。视图中的 `timings` 是服务端快照；组件仅在存在正在计时的节点时用每秒触发的本地 `now` 状态做展示层外推，卸载时清理定时器，不回写投影。
 - **自动打开**：监听 `sidebarRight.mounted` 当前 session，并在其 `session.projections.faceOf('plan_tree')` 上订阅。挂载时先取基线：如果已有旧计划，不打开侧栏；若因新回合计划被清空，或 `planId` 改变且 `turnNumber` 前进，则视为新计划；且仅当当前挂载的 session 未变、右侧栏未显示本面板时才 `openTabIn(sessionId, TAB_KIND)`。用户手动关闭后不会重复弹出，直到出现下一份新计划。
 
 ### 渲染结构
@@ -221,11 +243,13 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - 树直接从扁平的 `nodes` 按 `parent` 建森林；防御性地忽略缺少 id 的脏数据与不可解析的父引用。
 - 每个节点渲染为 `li > details.pt-disclosure > summary.pt-row + NodeDetail`（有子节点时 `ul.pt-children` 作为 `details` 的兄弟节点保留递归结构）：
   - 折叠标题行保留状态图标、步骤标题、简短 note，以及右侧随 `[open]` 旋转的箭头；使用浏览器原生 `details/summary`，所以鼠标点击、键盘聚焦后按 Enter/空格都能展开，无需自建键盘事件状态。
+  - 每步标题下方渲染耗时徽标：有预估时显示「预计 X」；进行中显示「已用 X」且每秒跳动，完成/受阻显示「已用 X」或实际用时，待开始且尚未计时只显示预估。超过预估时追加醒目的「超时 X」，并在下一行直接展示「超时原因 …」；没有原因时显示「尚未说明，等待 DSH 补充。」。旧计划没有 `estimateMinutes`/计时记录时不显示虚假的 0 分钟或超时。
   - 展开区 `NodeDetail` 按顺序展示「做什么」「需要工具」「详细步骤」：正文为 `detail`；工具标签是 `node.tools` 与各子步骤 `tool` 的并集（去重）；子步骤是带序号的 `<ol>`，每项展示对应工具标签、标题与说明。
+  - 展开区在有耗时时增加时间明细：「预计用时」「已用/实际用时」「超出预估」及超时原因；进行中时已用时间与标题徽标一致并实时增长。时长用中文或英文可读单位，跨小时不显示难读的大秒数；用于辅助判断进度，不添加确认或阻止按钮。
   - 若旧节点没有任何详情字段，展开区显示简短的“暂无补充详情”回退文案，不报错。
   - `open` 状态由原生元素管理，不改写计划视图；父节点折叠时不会卸载其子树，重新展开时保留子节点展开状态。
 
-## 6. 打包与安装
+## 7. 打包与安装
 
 - `package.json` 声明 `exports`（根、`./client`、locale、icon）、`dsh.bundle.patch` 和 `dsh.client`。`dsh.client.inject` 列出 conversation、sidebar-right、session、locale 四个客户端依赖。
 - `cordis.patch.yml` 只有一个 `insert` 行：`id: plan-tree`，`name: '@local/dsh-plan-tree'`。
@@ -233,21 +257,23 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - 兼容性说明：使用了 DSH 内部的 projection、tools.guard、sidebarRightTabs 等扩展 API。升级 DSH 后应先重跑测试，并在真实界面确认；如果 API 变动，`verify-session.mjs` 与失败信息能快速定位宿主/客户端接线问题。
 - 2026-12-19 本机配置：用户决定只保留自制版本后，已移除市集插件 `@local/dsh-progress-tree`；桌面 profile 的 `dependencies`、`node_modules` 与 bundle 列表均只剩 `@local/dsh-plan-tree`。重载自制插件用 `plugin_manager set_plugin enabled=false → true`（行 id `include:plan-tree`），然后新 `plan_tree` 才使用最新 schema/policy。
 
-## 7. 测试策略与已做验证
+## 8. 测试策略与已做验证
 
-- `test/plan.test.mjs`：规范化、去空白、限制边界、重复 id、缺失父、环、未知字段、输出计数、`approval` 默认值/允许值/非法值拒绝、步骤详情与子步骤、策略明文要求。
+- `test/plan.test.mjs`：规范化、去空白、限制边界、重复 id、缺失父、环、未知字段、输出计数、`approval` 默认值/允许值/非法值拒绝、步骤详情与子步骤、`estimateMinutes` 的正数/范围/小数位/类型校验与 schema 关键字、`overdueReason` 清理/长度/类型校验、旧计划省略耗时的兼容、策略明文要求。
 - `test/activity.test.mjs`：各工具类型目标摘要、长文本截断、畸形参数不抛错。
-- `test/projection.test.mjs`：definition 契约、成功结果才替换计划、失败候选不发布、`approval` 随成功结果更新且旧日志缺字段兼容、生命周期状态、中断后 stopped、视图缓存。
+- `test/projection.test.mjs`：definition 契约（`stateVersion:2`、视图 `version:3`）、成功结果才替换计划、失败候选不发布、`approval` 随成功结果更新且旧日志缺字段兼容、生命周期状态、中断后 stopped、视图缓存；计时跨提交累计/保留原因、暂停后不因墙钟流逝增长、完成后冻结、`pending` 不产生虚假活跃时间、`turn/end` 冻结并能恢复重放。
+- `test/timing.test.mjs`：纯计时快照、累计与恢复（暂停/完成/待开始不虚增）、`buildTimingView` 超时/未超时/缺预估/无记录/原因保留、`overdueReview` 只提醒无原因且仍存在的节点、回合结束冻结幂等、旧节点与异常计时记录容错。
 - `test/guard.test.mjs`：无计划拒绝；新 `pending` 方案仍然拒绝工作工具；用户确认后以同方案写入 `approved` 放行 `read`/`pwsh`/`apply_patch`/`web_search`/`cua_run_code`；获批后常规进度更新无需确认；改回 `pending` 再关门；已批准方案出现 `blocked` 优先拒绝；用户补充或选择替代后无受阻 `approved` 才恢复；下一回合再需先提案确认；旧版缺审批字段仅在在途回合兼容；子代理、沟通工具、无状态 fail-open；不包含已移除 `progress_*`。
-- `test/host.test.mjs`：注册四项、工具执行/错误/渲染、system prompt（含先展示、确认一次、范围内直接做、重大偏离/缺前置条件再确认契约）、guard 接线（安装入口拒绝、保存 pending 后仍拒绝、通讯放行、approved 后才放行、阻断保护）、权限拒绝路径。
-- `test/client.test.mjs`：使用伪浏览器环境加载真实 `client.js`，验证模块注册、依赖注入、样式清理、locale、tab 与 slot、自动打开规则和清理；原生 `details/summary` 展开后的详情、工具并集、带序号子步骤、中英文文案、旧计划空详情回退、完成卡片正确数字；以及 pending 时显示待确认且不显示运行中、approved 时显示已确认范围、blocked 时显示警示不显示正在推进。
-- Windows 上早期受限沙箱中 `node --test` 默认的隔离子进程曾被拦为 `spawn EPERM`，所以文档命令保留 `--test-isolation=none`（全部为纯函数/伪对象测试）。本次最终回归使用 DSH 自带 Node：`& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test --test-isolation=none "test/*.test.mjs"`，**41/41 通过**。
+- `test/host.test.mjs`：注册四项、工具执行/错误/渲染、system prompt（含先展示、确认一次、范围内直接做、重大偏离/缺前置条件再确认契约）、耗时/超时说明注入与 `Time check` 只软提醒不改变审批或状态、guard 接线（安装入口拒绝、保存 pending 后仍拒绝、通讯放行、approved 后才放行、阻断保护）、权限拒绝路径。
+- `test/client.test.mjs`：使用伪浏览器环境加载真实 `client.js`，验证模块注册、依赖注入、样式清理、locale、tab 与 slot、自动打开规则和清理；原生 `details/summary` 展开后的详情、工具并集、带序号子步骤、中英文文案、旧计划空详情回退、完成卡片正确数字；pending 时显示待确认且不显示运行中、approved 时显示已确认范围、blocked 时显示警示不显示正在推进；每秒计时状态、已用/预计/实际/超时徽标与原因、原因缺失回退、旧数据无耗时不显示。
+- Windows 上早期受限沙箱中 `node --test` 默认的隔离子进程曾被拦为 `spawn EPERM`，所以文档命令保留 `--test-isolation=none`（全部为纯函数/伪对象测试）。本次计时版最终回归使用 DSH 自带 Node：`& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test --test-isolation=none "test/*.test.mjs"`，**58/58 通过**（新增计时纯函数、审批/投影/工具回传/客户端用例；首次真实重载发现 DSH JSON Schema 子集不接受 `minimum`/`maximum`，已改为运行时强校验并加入回归断言）。
 - 安装后的详情版实测（2026-12-19 早前）：带 `detail`、`tools`、`substeps` 的真实 `plan_tree` 在重载后保存成功；在真实窗口展开步骤，看到「做什么」「需要调用」「详细步骤」与子步骤工具/说明。`scripts/verify-session.mjs` 列出历史失败但只把最后一次调用失败视为验证失败，并打印投影审批态。
-- **本次确认流程改版实测**：更新代码后先跑自动化发现 7 个旧测试预期失败，调整/补齐测试并修一个新文案断言后 41/41 通过；通过 `plugin_manager` 停用再启用 `include:plan-tree` 重载，实时会话立即出现新版系统提示（先展示思路、确认一次后直接执行、重大偏离或缺前置条件才停、`blocked` 只允许 `plan_tree`/`ask_user_question`）。随后真实调用 `plan_tree` 提交 `approval:"approved"` 的 4 步方案成功，返回 `Plan saved (approved): …`；实际窗口 AX 显示「已确认范围」徽标、`已完成 2 / 4`、`1 项进行中`，且 tabs 只有「任务计划」，没有 Progress Tree。这是对真实 host 已接受新 schema、新 client UI 已热更新生效的验证。
-- **真实界面截图**：[`plan-tree-expanded.png`](plan-tree-expanded.png) 是从 DSH 桌面窗口裁剪的右侧栏实际画面（369×978）。截图包含「已确认范围」、进度/步骤状态，展开后的「做什么」「需要调用」「详细步骤」及子步骤。最终测试与截图刷新后以该文件为准。
+- **上一次确认流程改版实测（历史）**：代码与旧测试调整后当时 41/41 通过；停用再启用 `include:plan-tree` 后实时会话已出现“先展示、确认一次后直接执行、重大偏离或缺前置条件才停”的提示与守卫；真实提交获批 4 步计划成功，窗口显示「已确认范围」，只有「任务计划」页签。该次验收截图保留在 [`plan-tree-expanded.png`](plan-tree-expanded.png)。
+- **本次计时版真实运行实测**：58/58 自动化通过；重载 `include:plan-tree` 后先因受限 schema 的 `minimum/maximum` 关键字激活失败，代码改为类型声明加 `normalizePlan` 运行时校验并回归后重新启用成功。向当前真实会话写入带 5 步、每步预估与说明的获批计划成功（4 步完成、最后一步进行中）。只读重放 `scripts/verify-session.mjs` 确认最新投影为 `approval=approved`、`4/4` 节点有说明与工具、耗时数据与超时原因存在。实际 DSH 窗口截图中第一步显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及实际原因，进行中步骤由 21 秒跳到 23 秒，证明前端在无新事件时仍每秒刷新；徽标「已确认范围」、进度 80% 正常。
+- **计时版真实界面截图**：[`plan-tree-timing.png`](plan-tree-timing.png) 是从 DSH 桌面窗口裁剪的右侧栏实际画面（369×978），包含预估、实际耗时、超时时长与原因、实时增长的进行中步骤及审批徽标。前一张 [`plan-tree-expanded.png`](plan-tree-expanded.png) 保留用于核对说明、所需工具与子步骤详情。
 - **没有在真实会话中故意演示拒绝路径**：没有在用户正在使用的任务里人为留一个 `pending` 或 `blocked` 计划来演示卡住，以免中断当前工作；确定性拒绝/放行逻辑由真实插件入口的 `guard.test.mjs` 与 `host.test.mjs` 覆盖。真实运行只验证了提示已注入与获批路径能继续。
 
-## 8. 已知取舍与后续可扩展点
+## 9. 已知取舍与后续可扩展点
 
 - **确认一次 + 状态闸门，而不是逐步批准**：用户体验目标是不要每个常规编译/命令都打断；因此守卫只按 plan 的 `approval` 和 `blocked` 做粗粒度闸门，不按工具做 ask-per-command。代价是“偏离是否重大”依赖模型理解提示词，不能完全靠程序判定。提示词列举正反例并要求受阻/重大改道先提交 `pending` 来降低误判。
 - **`pending` 与 `blocked` 分开**：pending 是“等你第一次确认或确认修订”；blocked 是某个步骤走不下去/需改变方向。一个已批准计划出现 blocked 会重新关门，即使同时留有进行中步骤；这样可以防止旧批准被当作无限许可。
@@ -257,7 +283,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - **守卫 fail-open**：投影异常时优先保证 DSH 可用，可能暂时放过未确认工具；比 fail-closed 卡死所有任务更合理。
 - **活动只到工具粒度**：不会实时转述模型推理文本，也不解析工具输出中的进度百分比；这是隐私与“精简”的取舍。顶部实时卡片只读 `tool/call` 与 `tool/result` 的精简目标。
 - **详情属于计划而不是执行日志**：`detail`、`tools`、`substeps` 是模型在写计划时声明的内容，随整棵树重发并消耗一定上下文；因此设置长度与条目上限并要求精简。它们不能证明某个工具已成功调用，实际动作只由会话工具事件显示；详情折叠默认关闭。
-- **只由原生折叠管理详情**：不引入 React 状态或额外存储，刷新后由同一份计划快照重建。代价是整棵树一次渲染全部详情节点（上限 80 节点、每节点最多 12 子步骤，规模受控）。
+- **只由原生折叠管理详情**：详情展开状态不写入计划视图或额外存储，刷新后由同一份计划快照重建；计时版仅增加一个在活动计时存在时每秒更新的本地 `now` 状态，不写回日志。代价是整棵树一次渲染全部详情节点（上限 80 节点、每节点最多 12 子步骤，规模受控）。
+- **耗时是展示性预期，不是审批或硬超时器**：`estimateMinutes` 由模型估量，后台按可见的 `in_progress` 墙钟累计；没有自动取消、报警弹窗或强制中断。超时后标题/详情显示并软提醒模型补 `overdueReason`，审批仍只看 `approval` 与 `blocked`。模型若虚报预估、漏标进行中或原因不实，代码无法验证；它旨在让用户看见执行节奏与偏差，而非计费/绩效审计。
 - **保持单步 in_progress 是提示建议**：校验不强制唯一，因为并行/多根任务可能需要多个进行中；百分比仍按完成节点数计算。
 - **没有独立存储/网络调用**：刷新后从 DSH 日志重建；无迁移负担，也意味着计划和活动历史依赖 DSH 日志本身。
 - **非中英语言回退英文**：插件管理元数据已提供 9 种语言；面板内完整翻译目前只有 zh/en。可按同一结构在 `client.js` 的 locale 表里补齐。

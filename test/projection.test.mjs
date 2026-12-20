@@ -18,7 +18,7 @@ function fold(events, state = createPlanState()) {
 test('the definition shape matches the session projection contract', () => {
   const definition = createPlanProjectionDefinition()
   assert.equal(definition.key, PLAN_PROJECTION_KEY)
-  assert.equal(definition.stateVersion, 1)
+  assert.equal(definition.stateVersion, 2)
   assert.deepEqual(definition.init(), createPlanState())
   assert.equal(definition.wire.summary, false)
   assert.equal(typeof definition.apply, 'function')
@@ -28,6 +28,9 @@ test('the definition shape matches the session projection contract', () => {
   assert.equal(view.hasPlan, false)
   assert.equal(view.status, 'idle')
   assert.equal(view.active, null)
+  assert.equal(view.version, 3)
+  assert.deepEqual(view.timings, [])
+  assert.equal(view.observedAt, null)
   assert.equal(definition.wire.viewSchema.parse(view), view)
 })
 
@@ -243,4 +246,108 @@ test('step detail, required tools and substeps survive the success commit into t
   ], state)
   assert.equal(planView(state).planId, 'plan:details-1')
   assert.equal(planView(state).nodes[0].substeps.length, 3)
+})
+
+test('step timings start from committed activity, add live elapsed time, and freeze at turn end', () => {
+  const timed = planArgs({
+    title: 'Timed plan',
+    nodes: [
+      { id: 'root', title: 'Build', status: 'in_progress', estimateMinutes: 1.5 },
+      { id: 'child', title: 'Verify', status: 'pending', parent: 'root', estimateMinutes: 2 },
+    ],
+  })
+  let state = fold([
+    event('turn/start', { turn: 1 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, timed, 'timed-1', 1_100),
+    resultEvent('timed-1', false, 1_200),
+  ])
+  let view = planView(state)
+  assert.deepEqual(view.timings.map(({ id, estimateMs, actualMs, active, overdue, overdueMs, overdueReason, startedAt, endedAt, observedAt }) => ({
+    id, estimateMs, actualMs, active, overdue, overdueMs, overdueReason, startedAt, endedAt, observedAt,
+  })), [
+    { id: 'root', estimateMs: 90_000, actualMs: 0, active: true, overdue: false, overdueMs: 0, overdueReason: null, startedAt: 1_200, endedAt: null, observedAt: 1_200 },
+    { id: 'child', estimateMs: 120_000, actualMs: null, active: false, overdue: false, overdueMs: 0, overdueReason: null, startedAt: null, endedAt: null, observedAt: 1_200 },
+  ])
+
+  state = applyPlanEvent(state, callEvent('read', { file_path: 'src/timing.js' }, 'read-timed', 1_300))
+  view = planView(state)
+  assert.equal(view.timings[0].actualMs, 100)
+  assert.equal(view.timings[0].active, true)
+  assert.equal(view.timings[0].observedAt, 1_300)
+  state = applyPlanEvent(state, resultEvent('read-timed', false, 1_450))
+  view = planView(state)
+  assert.equal(view.timings[0].actualMs, 250)
+  assert.equal(view.timings[0].observedAt, 1_450)
+
+  state = applyPlanEvent(state, event('turn/end', { turn: 1 }, 1_700))
+  view = planView(state)
+  assert.equal(view.timings[0].actualMs, 500)
+  assert.equal(view.timings[0].active, false)
+  assert.equal(view.timings[0].endedAt, 1_700)
+  assert.equal(view.status, 'stopped')
+  const frozen = planView(state)
+  assert.equal(planView(state), frozen)
+})
+
+test('a successful plan update keeps elapsed time and records only a supplied overdue reason', () => {
+  const timed = planArgs({
+    title: 'Timed updates',
+    approval: 'approved',
+    nodes: [{ id: 'root', title: 'Build', status: 'in_progress', estimateMinutes: 0.05 }],
+  })
+  let state = fold([
+    event('turn/start', { turn: 1 }, 1_000),
+    callEvent(PLAN_TOOL_NAME, timed, 'first', 1_100),
+    resultEvent('first', false, 1_200),
+  ])
+  let view = planView(state)
+  assert.equal(view.timings[0].active, true)
+  assert.equal(view.timings[0].overdue, false)
+
+  const noReasonYet = planArgs({
+    title: 'Timed updates',
+    approval: 'approved',
+    nodes: [{ id: 'root', title: 'Build', status: 'in_progress', estimateMinutes: 0.05 }],
+  })
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, noReasonYet, 'second', 5_000),
+    resultEvent('second', false, 5_200),
+  ], state)
+  view = planView(state)
+  assert.equal(view.timings[0].actualMs, 4_000)
+  assert.equal(view.timings[0].overdueMs, 1_000)
+  assert.equal(view.timings[0].overdue, true)
+  assert.equal(view.timings[0].overdueReason, null)
+  assert.equal(view.timings[0].active, true)
+  assert.equal(view.approval, 'approved')
+
+  const explained = planArgs({
+    title: 'Timed updates',
+    approval: 'approved',
+    nodes: [{ id: 'root', title: 'Build', status: 'in_progress', estimateMinutes: 0.05, overdueReason: 'Had to repair a generated file.' }],
+  })
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, explained, 'third', 6_000),
+    resultEvent('third', false, 6_200),
+  ], state)
+  view = planView(state)
+  assert.equal(view.timings[0].actualMs, 5_000)
+  assert.equal(view.timings[0].overdueMs, 2_000)
+  assert.equal(view.timings[0].overdueReason, 'Had to repair a generated file.')
+  assert.equal(view.approval, 'approved')
+})
+
+test('a new turn clears timing state and legacy plans without estimates still produce a view', () => {
+  const state = createPlanState()
+  const legacyPlan = {
+    id: 'plan:legacy', turn: 1, createdAt: 1_000, updatedAt: 1_200, title: 'Legacy',
+    approval: 'approved', nodes: [{ id: 'a', title: 'Inspect', status: 'in_progress' }],
+  }
+  const legacy = planView({ ...state, turnNumber: 1, turnActive: true, plan: legacyPlan, timings: undefined, observedAt: 1_300 })
+  assert.equal(legacy.hasPlan, true)
+  assert.equal(legacy.timings.length, 1)
+  assert.equal(legacy.timings[0].estimateMs, null)
+  assert.equal(legacy.timings[0].actualMs, null)
+  assert.equal(legacy.timings[0].active, false)
+  assert.deepEqual(applyPlanEvent.apply(null, [state, event('turn/start', { turn: 2 }, 2_000)]).timings, [])
 })

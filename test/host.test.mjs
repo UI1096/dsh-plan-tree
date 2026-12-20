@@ -200,3 +200,76 @@ test('a projection state that throws does not wedge tool execution', async () =>
   await host.apply(fresh.ctx)
   assert.equal(fresh.registrations.guards[0]({ name: 'read', agent: { session: throwing } }), undefined)
 })
+
+test('an overdue step adds a factual-reason reminder without gating work or changing approval', async () => {
+  const { registrations, states } = await setup()
+  const tool = registrations.tools[0]
+  const now = Date.now()
+  const timed = planArgs({
+    title: 'Timed work',
+    approval: 'approved',
+    nodes: [{ id: 'build', title: 'Build the artifact', status: 'in_progress', estimateMinutes: 1 }],
+  })
+  const session = { header: {}, id: 'timed-session' }
+  let state = applyPlanEvent(createPlanState(), event('turn/start', { turn: 1 }, now - 300_000))
+  state = applyPlanEvent(state, callEvent(PLAN_TOOL_NAME, timed, 'timed', now - 280_000))
+  state = applyPlanEvent(state, resultEvent('timed', false, now - 240_000))
+  states.set(session, state)
+
+  const withoutReason = tool.execute(timed, { agent: { session } })
+  assert.equal(withoutReason.overdueReview.length, 1)
+  assert.equal(withoutReason.overdueReview[0].id, 'build')
+  assert.equal(withoutReason.overdueReview[0].title, 'Build the artifact')
+  assert.ok(withoutReason.overdueReview[0].actualMinutes >= 4)
+  assert.equal(withoutReason.overdueReview[0].estimateMinutes, 1)
+  assert.equal(withoutReason.approval, 'approved')
+  assert.equal(withoutReason.nodes[0].status, 'in_progress')
+
+  const rendered = tool.output.render(timed, withoutReason)[0].text
+  assert.match(rendered, /^Plan saved \(approved\)/)
+  assert.match(rendered, /Time check: "Build the artifact" has run 4 min against a 1 min estimate \(3 min over\) and has no overdueReason yet\./)
+  assert.match(rendered, /On your next plan_tree update, add a concise, factual overdueReason/)
+  assert.match(rendered, /do not stop, do not ask for confirmation, and do not change approval or status just because of it/)
+  assert.match(rendered, /Continue with the first unfinished step directly/)
+  assert.doesNotMatch(rendered, /waiting for the user's confirmation|Only plan_tree and ask_user_question are allowed/)
+})
+
+test('a supplied overdue reason, a generous estimate, or missing telemetry produces no reminder', async () => {
+  const { registrations, states } = await setup()
+  const tool = registrations.tools[0]
+  const now = Date.now()
+  const timed = planArgs({
+    title: 'Timed work',
+    approval: 'approved',
+    nodes: [{ id: 'build', title: 'Build the artifact', status: 'in_progress', estimateMinutes: 1 }],
+  })
+  const session = { header: {}, id: 'timed-session' }
+  let state = applyPlanEvent(createPlanState(), event('turn/start', { turn: 1 }, now - 300_000))
+  state = applyPlanEvent(state, callEvent(PLAN_TOOL_NAME, timed, 'timed', now - 280_000))
+  state = applyPlanEvent(state, resultEvent('timed', false, now - 240_000))
+  states.set(session, state)
+
+  const explained = tool.execute(planArgs({
+    title: 'Timed work', approval: 'approved',
+    nodes: [{ id: 'build', title: 'Build the artifact', status: 'in_progress', estimateMinutes: 1, overdueReason: 'The first compile failed on a missing header; installed it locally and rebuilt.' }],
+  }), { agent: { session } })
+  assert.deepEqual(explained.overdueReview, [])
+  const explainedText = tool.output.render({}, explained)[0].text
+  assert.doesNotMatch(explainedText, /Time check:/)
+  assert.match(explainedText, /Continue with the first unfinished step directly/)
+
+  const generousSession = { header: {}, id: 'generous-session' }
+  const generousArgs = planArgs({
+    title: 'Timed work', approval: 'approved',
+    nodes: [{ id: 'build', title: 'Build the artifact', status: 'in_progress', estimateMinutes: 10 }],
+  })
+  let generousState = applyPlanEvent(createPlanState(), event('turn/start', { turn: 1 }, now - 300_000))
+  generousState = applyPlanEvent(generousState, callEvent(PLAN_TOOL_NAME, generousArgs, 'generous-timed', now - 280_000))
+  generousState = applyPlanEvent(generousState, resultEvent('generous-timed', false, now - 240_000))
+  states.set(generousSession, generousState)
+  const generous = tool.execute(generousArgs, { agent: { session: generousSession } })
+  assert.deepEqual(generous.overdueReview, [])
+  assert.doesNotMatch(tool.output.render({}, generous)[0].text, /Time check:/)
+  assert.deepEqual(tool.execute(timed).overdueReview, [], 'no execution session means no telemetry')
+  assert.deepEqual(tool.execute(timed, { agent: { session: { id: 'unknown' } } }).overdueReview, [])
+})

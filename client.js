@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useMemo } = React
+    const { useMemo, useState, useEffect } = React
 
     const NS = 'planTree'
     const TAB_ID = '@local/dsh-plan-tree'
@@ -123,6 +123,21 @@ window.__ModuleLoader__.load({
       'detail.steps': '详细步骤',
       'detail.empty': '这一步还没有补充更详细的说明。',
       'detail.toggle': '展开或收起步骤详情',
+      'time.estimate': '预计 {duration}',
+      'time.elapsed': '已用 {duration}',
+      'time.overdue': '超时 {duration}',
+      'time.reasonLabel': '超时原因',
+      'time.reasonMissing': '尚未说明，等待 DSH 补充。',
+      'time.detail': '耗时',
+      'time.detail.estimate': '预计用时',
+      'time.detail.actual': '实际用时',
+      'time.detail.overdue': '超出预估',
+      'time.detail.reason': '超时原因',
+      'duration.hours': '{hours} 小时',
+      'duration.hoursMinutes': '{hours} 小时 {minutes} 分',
+      'duration.minutes': '{minutes} 分钟',
+      'duration.minutesSeconds': '{minutes} 分 {seconds} 秒',
+      'duration.seconds': '{seconds} 秒',
       'empty.title': '计划会在这里展开',
       'empty.body': '新任务开始时，DSH 会先展示打算怎么做，并在这里实时更新进度。',
     }
@@ -206,6 +221,21 @@ window.__ModuleLoader__.load({
       'detail.steps': 'Detailed steps',
       'detail.empty': 'No further detail for this step yet.',
       'detail.toggle': 'Expand or collapse step details',
+      'time.estimate': 'Est. {duration}',
+      'time.elapsed': 'Elapsed {duration}',
+      'time.overdue': '{duration} over',
+      'time.reasonLabel': 'Why it ran over',
+      'time.reasonMissing': 'Not explained yet — waiting for DSH to add the reason.',
+      'time.detail': 'Time',
+      'time.detail.estimate': 'Estimated',
+      'time.detail.actual': 'Actual',
+      'time.detail.overdue': 'Over estimate',
+      'time.detail.reason': 'Why it ran over',
+      'duration.hours': '{hours}h',
+      'duration.hoursMinutes': '{hours}h {minutes}m',
+      'duration.minutes': '{minutes}m',
+      'duration.minutesSeconds': '{minutes}m {seconds}s',
+      'duration.seconds': '{seconds}s',
       'empty.title': 'Your plan unfolds here',
       'empty.body': 'When a new task starts, DSH shows how it intends to proceed and updates progress here.',
     }
@@ -736,6 +766,42 @@ window.__ModuleLoader__.load({
 }
 .dsh-plan-tree .pt-row[data-status="in_progress"] .pt-node-note { color: var(--pt-text-2); }
 .dsh-plan-tree .pt-row[data-status="blocked"] .pt-node-note { color: color-mix(in srgb, var(--pt-warn) 62%, var(--pt-text-2)); }
+.dsh-plan-tree .pt-node-time {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 6px;
+  min-width: 0;
+  color: var(--pt-text-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-plan-tree .pt-node-time .pt-time-item + .pt-time-item::before {
+  content: '·';
+  margin-right: 6px;
+  opacity: 0.62;
+}
+.dsh-plan-tree .pt-node-time .pt-time-overdue {
+  color: color-mix(in srgb, var(--pt-warn) 76%, var(--pt-text));
+  font-weight: 650;
+}
+.dsh-plan-tree .pt-overdue-reason {
+  display: block;
+  color: color-mix(in srgb, var(--pt-warn) 57%, var(--pt-text));
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.dsh-plan-tree .pt-overdue-label {
+  margin-right: 4px;
+  font-weight: 650;
+}
+.dsh-plan-tree .pt-overdue-reason[data-missing="true"] {
+  color: var(--pt-text-3);
+  font-weight: 400;
+}
 .dsh-plan-tree .pt-chevron {
   display: inline-flex;
   flex: none;
@@ -789,6 +855,55 @@ window.__ModuleLoader__.load({
   color: var(--pt-text-2);
   font-size: 11.5px;
   line-height: 1.6;
+}
+.dsh-plan-tree .pt-timing-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dsh-plan-tree .pt-timing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+  min-width: 0;
+}
+.dsh-plan-tree .pt-timing-term {
+  color: var(--pt-text-3);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+.dsh-plan-tree .pt-timing-value {
+  color: var(--pt-text-2);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-plan-tree .pt-timing-row[data-overdue="true"] .pt-timing-value {
+  color: color-mix(in srgb, var(--pt-warn) 76%, var(--pt-text));
+  font-weight: 650;
+}
+.dsh-plan-tree .pt-timing-reason {
+  margin: 2px 0 0;
+  color: color-mix(in srgb, var(--pt-warn) 57%, var(--pt-text));
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.dsh-plan-tree .pt-timing-reason .pt-overdue-label {
+  display: block;
+  margin: 0 0 1px;
+  color: color-mix(in srgb, var(--pt-warn) 68%, var(--pt-text));
+  font-size: 10px;
+  line-height: 1.5;
+  letter-spacing: 0.05em;
+}
+.dsh-plan-tree .pt-timing-reason[data-missing="true"] {
+  color: var(--pt-text-3);
 }
 .dsh-plan-tree .pt-detail-empty {
   margin: 0;
@@ -1107,15 +1222,95 @@ window.__ModuleLoader__.load({
           })))
     }
 
-    function NodeDetail({ node, t }) {
+    function formatDuration(ms, t, rounding = 'floor') {
+      const safe = typeof ms === 'number' && Number.isFinite(ms) ? Math.max(0, ms) : 0
+      const round = rounding === 'ceil' ? Math.ceil : rounding === 'round' ? Math.round : Math.floor
+      const totalSeconds = Math.max(0, round(safe / 1000))
+      const hours = Math.floor(totalSeconds / 3600)
+      const minutes = Math.floor((totalSeconds % 3600) / 60)
+      const seconds = totalSeconds % 60
+      if (hours > 0) {
+        return minutes > 0
+          ? t('duration.hoursMinutes', { hours, minutes })
+          : t('duration.hours', { hours })
+      }
+      if (minutes > 0) {
+        return seconds > 0
+          ? t('duration.minutesSeconds', { minutes, seconds })
+          : t('duration.minutes', { minutes })
+      }
+      return t('duration.seconds', { seconds })
+    }
+
+    function timingForNode(timingsById, node, now) {
+      if (!timingsById || typeof timingsById.get !== 'function') return null
+      const timing = timingsById.get(node?.id)
+      if (!timing || typeof timing !== 'object') return null
+      const estimateMs = typeof timing.estimateMs === 'number' && Number.isFinite(timing.estimateMs)
+        ? Math.max(0, timing.estimateMs)
+        : null
+      let actualMs = typeof timing.actualMs === 'number' && Number.isFinite(timing.actualMs)
+        ? Math.max(0, timing.actualMs)
+        : null
+      const active = timing.active === true
+      // The snapshot is exact as of observedAt. While an interval is open the
+      // browser only adds the elapsed wall clock since that snapshot; every
+      // subsequent committed event replaces it with a fresh authoritative value.
+      if (active && actualMs !== null && typeof timing.observedAt === 'number' && Number.isFinite(timing.observedAt)
+        && typeof now === 'number' && Number.isFinite(now)) {
+        actualMs += Math.max(0, now - timing.observedAt)
+      }
+      const overdueMs = estimateMs !== null && actualMs !== null ? Math.max(0, actualMs - estimateMs) : 0
+      const reason = textValue(timing.overdueReason)
+      return {
+        estimateMs,
+        actualMs,
+        active,
+        overdueMs,
+        overdue: overdueMs > 0,
+        overdueReason: reason.length > 0 ? reason : null,
+      }
+    }
+
+    function NodeDetail({ node, t, timing = null }) {
       const detail = textValue(node.detail)
       const substeps = normalizeSubsteps(node)
       const tools = collectTools(node, substeps)
-      if (detail.length === 0 && tools.length === 0 && substeps.length === 0) {
+      const hasTiming = timing !== null && (timing.estimateMs !== null || timing.actualMs !== null)
+      if (detail.length === 0 && tools.length === 0 && substeps.length === 0 && !hasTiming) {
         return h('div', { className: 'pt-detail' },
           h('p', { className: 'pt-detail-empty' }, t('detail.empty')))
       }
+      const timingRows = []
+      if (hasTiming) {
+        if (timing.estimateMs !== null) {
+          timingRows.push(h('div', { key: 'estimate', className: 'pt-timing-row' },
+            h('span', { className: 'pt-timing-term' }, t('time.detail.estimate')),
+            h('span', { className: 'pt-timing-value' }, formatDuration(timing.estimateMs, t, 'round'))))
+        }
+        if (timing.actualMs !== null) {
+          timingRows.push(h('div', { key: 'actual', className: 'pt-timing-row' },
+            h('span', { className: 'pt-timing-term' }, t('time.detail.actual')),
+            h('span', { className: 'pt-timing-value' }, formatDuration(timing.actualMs, t))))
+        }
+        if (timing.overdue) {
+          timingRows.push(h('div', { key: 'overdue', className: 'pt-timing-row', 'data-overdue': true },
+            h('span', { className: 'pt-timing-term' }, t('time.detail.overdue')),
+            h('span', { className: 'pt-timing-value' }, formatDuration(timing.overdueMs, t, 'ceil'))))
+        }
+      }
+      const timingReason = hasTiming && timing.overdue
+        ? h('p', { className: 'pt-timing-reason', 'data-missing': timing.overdueReason === null ? 'true' : undefined },
+          h('span', { className: 'pt-overdue-label' }, t('time.detail.reason')),
+          timing.overdueReason === null ? t('time.reasonMissing') : timing.overdueReason)
+        : null
       return h('div', { className: 'pt-detail' },
+        hasTiming
+          ? h('section', { className: 'pt-detail-block pt-detail-timing', 'data-kind': 'timing' },
+            h('div', { className: 'pt-detail-label' }, t('time.detail')),
+            h('div', { className: 'pt-timing-grid' }, timingRows),
+            timingReason)
+          : null,
         detail.length === 0
           ? null
           : h('section', { className: 'pt-detail-block', 'data-kind': 'what' },
@@ -1139,10 +1334,12 @@ window.__ModuleLoader__.load({
                 step.detail.length === 0 ? null : h('p', { className: 'pt-step-detail' }, step.detail))))))
     }
 
-    function PlanBranch({ entry, depth, t }) {
+    function PlanBranch({ entry, depth, t, timingsById, now }) {
       const { node, children } = entry
       const status = typeof node.status === 'string' ? node.status : 'pending'
       const note = typeof node.note === 'string' && node.note.length > 0 ? node.note : null
+      const timing = timingForNode(timingsById, node, now)
+      const hasTimeSummary = timing !== null && (timing.estimateMs !== null || timing.actualMs !== null)
       return h('li', {
         className: 'pt-node',
         'data-depth': depth,
@@ -1154,19 +1351,36 @@ window.__ModuleLoader__.load({
           h(StatusGlyph, { status, label: t(`node.${status}`) }),
           h('div', { className: 'pt-node-copy' },
             h('span', { className: 'pt-node-title' }, String(node.title ?? '')),
-            note === null ? null : h('span', { className: 'pt-node-note' }, note)),
+            note === null ? null : h('span', { className: 'pt-node-note' }, note),
+            hasTimeSummary
+              ? h('span', { className: 'pt-node-time', 'data-overdue': timing.overdue ? 'true' : undefined },
+                timing.estimateMs === null
+                  ? null
+                  : h('span', { className: 'pt-time-item' }, t('time.estimate', { duration: formatDuration(timing.estimateMs, t, 'round') })),
+                timing.actualMs === null
+                  ? null
+                  : h('span', { className: 'pt-time-item' }, t('time.elapsed', { duration: formatDuration(timing.actualMs, t) })),
+                timing.overdue
+                  ? h('span', { className: 'pt-time-item pt-time-overdue' }, t('time.overdue', { duration: formatDuration(timing.overdueMs, t, 'ceil') }))
+                  : null)
+              : null,
+            timing !== null && timing.overdue
+              ? h('span', { className: 'pt-overdue-reason', 'data-missing': timing.overdueReason === null ? 'true' : undefined },
+                h('span', { className: 'pt-overdue-label' }, t('time.reasonLabel')),
+                timing.overdueReason === null ? t('time.reasonMissing') : timing.overdueReason)
+              : null),
           h(DisclosureChevron)),
-        h(NodeDetail, { node, t })),
+        h(NodeDetail, { node, t, timing })),
       children.length === 0
         ? null
         : h('ul', { className: 'pt-subtree' },
-          children.map((child) => h(PlanBranch, { key: child.node.id, entry: child, depth: depth + 1, t }))))
+          children.map((child) => h(PlanBranch, { key: child.node.id, entry: child, depth: depth + 1, t, timingsById, now }))))
     }
 
-    function PlanTree({ nodes, t }) {
+    function PlanTree({ nodes, t, timingsById, now }) {
       const forest = useMemo(() => buildForest(nodes), [nodes])
       return h('ul', { className: 'pt-tree', role: 'list', 'aria-label': t('tree.aria') },
-        forest.map((entry) => h(PlanBranch, { key: entry.node.id, entry, depth: 0, t })))
+        forest.map((entry) => h(PlanBranch, { key: entry.node.id, entry, depth: 0, t, timingsById, now })))
     }
 
     function Header({ t, tone, loaded }) {
@@ -1253,6 +1467,23 @@ window.__ModuleLoader__.load({
         return view.nodes
       }, [hasPlan, view])
       const counts = useMemo(() => countNodes(nodes), [nodes])
+      const timingsById = useMemo(() => {
+        const map = new Map()
+        if (hasPlan && Array.isArray(view.timings)) {
+          for (const timing of view.timings) {
+            if (timing && typeof timing === 'object' && typeof timing.id === 'string') map.set(timing.id, timing)
+          }
+        }
+        return map
+      }, [hasPlan, view])
+      const hasActiveTimer = hasPlan && Array.isArray(view.timings) && view.timings.some((timing) => timing?.active === true)
+      const [clock, setClock] = useState(() => Date.now())
+      useEffect(() => {
+        if (!hasActiveTimer) return undefined
+        setClock(Date.now())
+        const timer = setInterval(() => setClock(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [hasActiveTimer])
       const percent = counts.total === 0 ? 0 : Math.round((counts.completed / counts.total) * 100)
       // Older wire views predate approval. Treat a missing field as approved so
       // a live upgraded conversation is never shown as awaiting confirmation.
@@ -1332,7 +1563,7 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'pt-chip-dot', 'aria-hidden': true }),
                   t('progress.blocked', { count: counts.blocked }))
                 : null),
-            h(PlanTree, { nodes, t })),
+            h(PlanTree, { nodes, t, timingsById, now: clock })),
         ]
       }
 

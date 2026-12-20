@@ -16,7 +16,7 @@ function makeSource(value) {
 
 function fakeView(fields = {}) {
   return {
-    version: 1,
+    version: 3,
     hasPlan: false,
     planId: null,
     title: null,
@@ -30,6 +30,8 @@ function fakeView(fields = {}) {
     nextPendingTitle: null,
     active: null,
     updatedAt: null,
+    timings: [],
+    observedAt: null,
     ...fields,
   }
 }
@@ -69,6 +71,8 @@ function createReact() {
       return { type, props: props ?? {}, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false) }
     },
     useMemo(factory) { return factory() },
+    useState(initial) { return [typeof initial === 'function' ? initial() : initial, () => {}] },
+    useEffect() {},
   }
   return React
 }
@@ -489,4 +493,87 @@ test('step detail copy is available in both shipped language dictionaries', () =
   assert.equal(dictionaries.en['detail.what'], 'What this step does')
   assert.equal(dictionaries.en['detail.tools'], 'Tools needed')
   assert.equal(dictionaries.en['detail.steps'], 'Detailed steps')
+})
+
+test('step timing shows estimate, elapsed, overdue, and the stated reason at a glance', () => {
+  const h = setupClient()
+  const t = translateZh(h)
+  const component = h.slots[0].component
+  const view = plannedView('plan:timing', {
+    active: { callId: 'r1', name: 'pwsh', target: 'npm test', startedAt: 9_000 },
+    nodes: [
+      { id: 'root', title: 'Ship the plan', status: 'completed' },
+      { id: 'child', title: 'Verify panel', status: 'in_progress', parent: 'root' },
+    ],
+    timings: [
+      { id: 'root', estimateMs: 600_000, actualMs: 540_000, active: false, observedAt: 1_200, overdueReason: null },
+      { id: 'child', estimateMs: 120_000, actualMs: 195_000, active: true, observedAt: Date.now(), overdueReason: '  Waiting for the test runner. ' },
+    ],
+    observedAt: 10_000,
+  })
+  const tree = component({ useProjection: () => view, t })
+  const clocks = classesOf(tree, 'pt-node-time')
+  assert.equal(clocks.length, 2)
+  assert.equal(textOf(clocks[0]), '预计 10 分钟已用 9 分钟')
+  assert.equal(clocks[0].props['data-overdue'], undefined)
+  assert.match(textOf(clocks[1]), /^预计 2 分钟已用 3 分 \d+ 秒超时 1 分 \d+ 秒$/)
+  assert.equal(clocks[1].props['data-overdue'], 'true')
+  const reasons = classesOf(tree, 'pt-overdue-reason')
+  assert.equal(reasons.length, 1)
+  assert.equal(reasons[0].props['data-missing'], undefined)
+  assert.equal(textOf(reasons[0]), '超时原因Waiting for the test runner.')
+
+  const disclosures = classesOf(tree, 'pt-disclosure')
+  const firstBlocks = classesOf(disclosures[0], 'pt-detail-block')
+  assert.deepEqual(firstBlocks.map((block) => block.props['data-kind']), ['timing'])
+  assert.equal(textOf(firstBlocks[0]), '耗时预计用时10 分钟实际用时9 分钟')
+  const secondBlocks = classesOf(disclosures[1], 'pt-detail-block')
+  assert.deepEqual(secondBlocks.map((block) => block.props['data-kind']), ['timing'])
+  assert.match(textOf(secondBlocks[0]), /^耗时预计用时2 分钟实际用时3 分 \d+ 秒超出预估1 分 \d+ 秒超时原因Waiting for the test runner\.$/)
+  assert.equal(classesOf(disclosures[0], 'pt-timing-reason').length, 0)
+  assert.equal(classesOf(disclosures[1], 'pt-timing-reason')[0].props['data-missing'], undefined)
+  assert.match(textOf(classesOf(disclosures[1], 'pt-timing-reason')[0]), /Waiting for the test runner\.$/)
+})
+
+test('an overdue step without an explanation says so instead of inventing a reason', () => {
+  const h = setupClient()
+  const t = translateZh(h)
+  const view = plannedView('plan:overdue-missing', {
+    timings: [{ id: 'root', estimateMs: 60_000, actualMs: 125_000, active: false, observedAt: 1_200, overdueReason: null }],
+  })
+  const tree = h.slots[0].component({ useProjection: () => view, t })
+  const reason = classesOf(tree, 'pt-overdue-reason')[0]
+  assert.equal(reason.props['data-missing'], 'true')
+  assert.equal(textOf(reason), '超时原因尚未说明，等待 DSH 补充。')
+  const detailReason = classesOf(tree, 'pt-timing-reason')[0]
+  assert.equal(detailReason.props['data-missing'], 'true')
+  assert.ok(textOf(detailReason).endsWith('尚未说明，等待 DSH 补充。'))
+
+  // Legacy projections without timings still render every disclosure and its normal detail blocks.
+  const legacy = h.slots[0].component({
+    useProjection: () => plannedView('plan:legacy-timing', { timings: undefined }),
+    t,
+  })
+  assert.equal(classesOf(legacy, 'pt-node-time').length, 0)
+  assert.equal(classesOf(legacy, 'pt-timing-grid').length, 0)
+  assert.equal(classesOf(legacy, 'pt-disclosure').length, 2)
+  assert.equal(legacy.children !== undefined, true)
+
+  const css = h.doc.nodes[0].textContent
+  assert.ok(css.includes('.pt-node-time'))
+  assert.ok(css.includes('.pt-overdue-reason[data-missing="true"]'))
+  assert.ok(css.includes('.pt-timing-row[data-overdue="true"]'))
+})
+
+test('timing labels exist in English and all shipped dictionaries keep the same core keys', () => {
+  const h = setupClient()
+  const dictionaries = h.locales.find((entry) => entry.namespace === 'planTree').dictionaries
+  assert.equal(dictionaries.zh['time.overdue'], '超时 {duration}')
+  assert.equal(dictionaries.zh['time.reasonMissing'], '尚未说明，等待 DSH 补充。')
+  assert.equal(dictionaries.en['time.overdue'], '{duration} over')
+  assert.equal(dictionaries.en['duration.hoursMinutes'], '{hours}h {minutes}m')
+  const required = ['time.estimate', 'time.elapsed', 'time.overdue', 'time.reasonLabel', 'time.reasonMissing', 'time.detail', 'duration.hours', 'duration.minutes', 'duration.seconds']
+  for (const [locale, dictionary] of Object.entries(dictionaries)) {
+    for (const key of required) assert.ok(typeof dictionary[key] === 'string' && dictionary[key].length > 0, `${locale}: ${key}`)
+  }
 })

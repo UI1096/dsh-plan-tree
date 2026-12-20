@@ -194,3 +194,58 @@ test('the public schemas, tool description and policy ask the model to fill step
   assert.doesNotMatch(PLAN_TOOL_DESCRIPTION, /Progress Tree|progress_plan/)
   assert.doesNotMatch(PLAN_POLICY_TEXT, /Showing the initial plan is not a request to pause/)
 })
+
+test('a plan may include a rough time estimate and an optional factual overdue reason', () => {
+  const plan = normalizePlan({
+    title: 'Timed plan',
+    approval: 'pending',
+    nodes: [
+      { id: 'build', title: 'Build', status: 'in_progress', estimateMinutes: 12.345, overdueReason: '  The first   compile\nfailed on a missing header. ' },
+      { id: 'tiny', title: 'Quick fix', status: 'completed', estimateMinutes: 0.01 },
+      { id: 'legacy', title: 'Older plan', status: 'pending' },
+      { id: 'blank-reason', title: 'Blank reason', status: 'pending', estimateMinutes: 1440, overdueReason: '   ' },
+    ],
+  })
+  assert.equal(plan.nodes[0].estimateMinutes, 12.35)
+  assert.equal(plan.nodes[0].overdueReason, 'The first compile failed on a missing header.')
+  assert.equal(plan.nodes[1].estimateMinutes, 0.01)
+  assert.equal('estimateMinutes' in plan.nodes[2], false)
+  assert.equal(plan.nodes[3].estimateMinutes, 1440)
+  assert.equal('overdueReason' in plan.nodes[3], false)
+})
+
+test('invalid time estimates and overdue reasons are rejected without inventing values', () => {
+  const withNode = (patch) => ({ title: 'Timed', nodes: [{ id: 'a', title: 'A', status: 'pending', ...patch }] })
+  rejects(withNode({ estimateMinutes: 0 }), /between 0\.01 and 1440 minutes/)
+  rejects(withNode({ estimateMinutes: -2 }), /between 0\.01 and 1440 minutes/)
+  rejects(withNode({ estimateMinutes: 0.001 }), /between 0\.01 and 1440 minutes/)
+  rejects(withNode({ estimateMinutes: 1440.01 }), /between 0\.01 and 1440 minutes/)
+  rejects(withNode({ estimateMinutes: Number.NaN }), /positive number of minutes/)
+  rejects(withNode({ estimateMinutes: Number.POSITIVE_INFINITY }), /positive number of minutes/)
+  rejects(withNode({ estimateMinutes: '10' }), /positive number of minutes/)
+  rejects(withNode({ overdueReason: 7 }), /overdueReason must be a string/)
+  rejects(withNode({ overdueReason: 'r'.repeat(PLAN_LIMITS.maxOverdueReason + 1) }), /too long/)
+})
+
+test('timing guidance is explicit that an overrun is informational and never an approval gate', () => {
+  assert.match(PLAN_TOOL_DESCRIPTION, /estimateMinutes/)
+  assert.match(PLAN_TOOL_DESCRIPTION, /overdueReason/)
+  assert.match(PLAN_TOOL_DESCRIPTION, /an overrun alone never needs user approval and never blocks work/)
+  assert.match(PLAN_POLICY_TEXT, /Time is not a scope or approval gate/)
+  assert.match(PLAN_POLICY_TEXT, /never stop or ask for confirmation merely because it is late/)
+  assert.match(PLAN_POLICY_TEXT, /factual `overdueReason`/)
+  assert.match(PLAN_POLICY_TEXT, /waiting for the user does not count/)
+  for (const schema of [PLAN_PARAMETERS_SCHEMA, PLAN_OUTPUT_SCHEMA]) {
+    const props = schema.properties.nodes.items.properties
+    assert.equal(props.estimateMinutes.type, 'number')
+    // The live tool registry accepts only a JSON Schema subset; bounds are
+    // enforced by normalizePlan and must not be emitted as unsupported keywords.
+    assert.equal('minimum' in props.estimateMinutes, false)
+    assert.equal('maximum' in props.estimateMinutes, false)
+    assert.equal(props.overdueReason.type, 'string')
+  }
+  const inputSchema = PLAN_PARAMETERS_SCHEMA.properties.nodes.items
+  assert.deepEqual(inputSchema.required, ['id', 'title', 'status', 'estimateMinutes'])
+  const outputSchema = PLAN_OUTPUT_SCHEMA.properties.nodes.items
+  assert.equal(outputSchema.required.includes('estimateMinutes'), false, 'old saved plans stay valid')
+})

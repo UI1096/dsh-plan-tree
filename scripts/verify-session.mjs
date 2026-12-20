@@ -62,6 +62,14 @@ if (view.hasPlan) {
   const tooled = nodes.filter((node) => Array.isArray(node.tools) && node.tools.length > 0).length
   const substeps = nodes.reduce((total, node) => total + (Array.isArray(node.substeps) ? node.substeps.length : 0), 0)
   console.log(`Step details: ${readable}/${nodes.length} nodes with detail, ${tooled} with required tools, ${substeps} substeps in total`)
+  const timings = Array.isArray(view.timings) ? view.timings : []
+  const estimated = timings.filter((timing) => timing.estimateMs !== null).length
+  const running = timings.filter((timing) => timing.active)
+  const overdue = timings.filter((timing) => timing.overdue)
+  const unexplained = overdue.filter((timing) => timing.overdueReason === null)
+  console.log(`Step timing: ${estimated}/${nodes.length} with estimates, ${running.length} running, ${overdue.length} overdue, ${unexplained.length} overdue without a reason`)
+  for (const timing of running) console.log(`  running ${timing.id}: ${Math.round(timing.actualMs / 1000)}s actual, observedAt=${timing.observedAt}`)
+  for (const timing of overdue) console.log(`  overdue ${timing.id}: ${Math.round(timing.overdueMs / 1000)}s over; reason=${JSON.stringify(timing.overdueReason)}`)
 }
 
 if (calls.length > 0) {

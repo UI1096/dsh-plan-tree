@@ -28,6 +28,7 @@ import {
 } from './lib/plan.js'
 import { createPlanProjectionDefinition } from './lib/projection.js'
 import { evaluatePlanGuard } from './lib/guard.js'
+import { overdueReview } from './lib/timing.js'
 
 export const name = 'plan-tree'
 export const inject = ['tools', 'systemPrompt', 'sessionProjections']
@@ -74,11 +75,22 @@ export async function apply(ctx) {
             'Confirm again only if a material deviation is needed or a prerequisite is missing: stop before deviating, ' +
             'submit the revised plan with approval:"pending" and the affected step blocked, explain the situation and options, and ask the user.'
         }
-        const text = `${summary} ${guidance}`
+        const review = Array.isArray(value.overdueReview) ? value.overdueReview : []
+        const formatting = (minutes) => (Math.round(minutes * 10) / 10).toString()
+        let timingGuidance = ''
+        if (review.length > 0) {
+          const alerts = review.map((item) =>
+            `"${item.title}" has run ${formatting(item.actualMinutes)} min against a ${formatting(item.estimateMinutes)} min estimate ` +
+            `(${formatting(item.overdueMinutes)} min over) and has no overdueReason yet.`).join(' ')
+          timingGuidance = ` Time check: ${alerts} On your next plan_tree update, add a concise, factual overdueReason ` +
+            'to each such step explaining what actually caused the extra time. An overrun alone is informational: ' +
+            'do not stop, do not ask for confirmation, and do not change approval or status just because of it.'
+        }
+        const text = `${summary} ${guidance}${timingGuidance}`
         return [{ type: 'text', text }]
       },
     },
-    execute(args) {
+    execute(args, exec) {
       let plan
       try {
         plan = normalizePlan(args)
@@ -86,7 +98,23 @@ export async function apply(ctx) {
         if (error instanceof PlanValidationError) throw new Error(`Invalid plan_tree input: ${error.message}`)
         throw error
       }
-      return { ...plan, counts: countPlanStatuses(plan) }
+      // The previous projection is still intact while this tool body runs, so
+      // compare against it to remind the model when an overrun needs a cause.
+      // Telemetry must never break a plan update; without a session we simply
+      // return no timing reminders.
+      let review = []
+      try {
+        const session = exec?.agent?.session
+        if (session !== undefined) {
+          const state = projection.stateOf(session)
+          if (state?.plan && state.turnActive) {
+            review = overdueReview(state.plan.nodes, state.timings, plan.nodes, Date.now())
+          }
+        }
+      } catch {
+        review = []
+      }
+      return { ...plan, counts: countPlanStatuses(plan), overdueReview: review }
     },
   }), 'plan-tree: tool')
 
