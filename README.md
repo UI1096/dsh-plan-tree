@@ -1,78 +1,260 @@
-# 任务计划树 · dsh-plan-tree
+# dsh-plan-tree
 
-> **先说打算怎么做，你点头后再动手。** 获批后放心推进，只有方向变了或缺东西时才再找你。
+**English** | [简体中文](#简体中文)
 
-**dsh-plan-tree** 是一个无需构建、零第三方依赖的 DeepSeek Harness 插件（版本 `0.1.0`），把 AI 的执行思路变成右侧边栏里一棵实时、可展开的任务计划树：开工前让你看清它打算怎么做，确认后又不拿琐碎步骤反复打断你。
+## English
 
-- **先展示，再开工**：新任务先把打算怎么执行列成计划树显示在右侧栏，状态为「待你确认」；此时不会调用工作工具。
-- **确认一次，范围内直接做**：你明确同意后，它确认同一方案并直接推进。已有的编译器、运行时、文件读取、改代码、测试、常规参数和瞬时失败重试都由它自行处理，不再逐步问“可以运行吗”。
-- **重大偏离或缺条件，才再次确认**：只有要换主要技术、改目标或范围、扩大成本或风险，或者缺少编译器、依赖、凭据等必要资源时，它才标出「受阻」、说明原因和选项，等你补充或授权新办法。
-- **看得见的进度**：右侧栏显示分层步骤、完成百分比、审批状态和当前步骤；边栏顶部用一句「正在读取 …」「正在运行命令：…」告诉你它此刻在做什么。
-- **每一步都能展开**：点击任一计划步骤，查看要做什么、需要哪些真实 DSH 工具，以及按顺序排列的详细子步骤。
-- **时间也看得见**：每个步骤同时显示预计用时；步骤开始后显示正在累积的已用时间，完成后保留实际用时。超时只显示超出多久和事实原因，**绝不因耗时本身停下、催确认或阻断工作**。
+> **See the intended approach. Give one go-ahead. Then let DSH work within it.** It comes back to you only when the direction changes or something essential is missing.
 
-## 当前状态
+`dsh-plan-tree` is a zero-dependency, no-build plugin for DeepSeek Harness (DSH). It turns how the AI intends to execute a task into a live, expandable plan tree in the right sidebar. You can see what DSH is doing in plain language, how each step is progressing, and whether anything needs your decision.
 
-已安装并启用到本机桌面 profile：
+![Live English plan-tree sidebar showing estimates, elapsed time, and an overdue reason](docs/plan-tree-timing.en.png)
 
-| 项目 | 值 |
+### Highlights
+
+- **Show before acting.** Every new task starts with `plan_tree`: DSH presents its approach in the sidebar with the status **Needs your OK**. Work tools stay locked until the plan is confirmed.
+- **Confirm once, then work within scope.** After you explicitly agree, DSH confirms the same plan and moves ahead. Reading files, editing code within the approved scope, using an already-installed compiler or runtime, choosing ordinary build flags, running tests, and retrying transient failures do not need repeated permission.
+- **Ask again only for a real change or a missing prerequisite.** If the task needs a different core approach, a wider scope, more cost or risk, or something that is not available locally — a compiler, dependency, credential, or required file — DSH stops, marks the affected step **Blocked**, and explains the options.
+- **Concise live activity.** The top card tells you what is happening right now, such as reading a particular file or running a command. Progress updates as the plan advances.
+- **Every step can be expanded.** Click a step to see what it does, which real DSH tools it needs, and its ordered sub-steps.
+- **Progress includes time.** Each step shows an estimate and either elapsed time while active or actual time once finished. Running over an estimate is informational only: it shows how long over and why, and never pauses work or asks for another confirmation.
+
+### How a task runs
+
+Just give DSH a normal task. No special command is required. For example, imagine asking it to build a project:
+
+1. **See the intended approach.** The first tool call is `plan_tree`, normally with `approval:"pending"` and every step `pending`. The right sidebar shows the plan, and the status reads **Needs your OK**. You can already expand any step to inspect its details and required tools.
+2. **Confirm once.** DSH briefly restates the goal and approach and asks whether to proceed. You can simply reply “Yes, go ahead”; if you want changes, say what to change.
+3. **Work within the confirmed scope.** DSH updates the same plan to `approval:"approved"` and marks the current step `in_progress`. The guard opens. An existing compiler or runtime, project files, code edits, commands, and tests inside that scope now run without a separate confirmation for each action.
+4. **Stop before a material deviation.** If the required compiler or environment is not present, a dependency or credential is missing, extra software must be installed, or DSH wants to switch the core technical approach or change scope, cost, or risk, it must stop first. It keeps the affected step `blocked`, submits a revised plan with `approval:"pending"`, and explains what is missing and which options exist.
+5. **Resume after an explicit decision.** Once you provide the missing resource or choose a different approach, DSH records the revised, unblocked plan with `approval:"approved"` and resumes. Work tools are refused while the plan is blocked.
+6. **Keep the process visible.** The live card shows the current file, command, or other action; the tree shows progress and timing; expanded steps keep the detail needed to understand the work.
+
+Pure conversation does not need a plan. Delegated sub-agent tasks are outside the top-level planning guard. The guard enforces **no confirmation, no work** and **blocked, no work**. Whether DSH actually received your consent is a prompt-and-state contract, not a cryptographic check; see [Guard behavior](#guard-behavior-at-a-glance).
+
+### Timing and overruns
+
+- **Estimate.** The model gives each step `estimateMinutes` when creating the plan: a rough amount of hands-on work from the step's start to its completion. The accepted range is `0.01–1440` minutes, rounded to at most two decimals. It is a planning estimate, not a deadline, and does not include time spent waiting for you.
+- **Elapsed time.** Timing starts when a step first enters `in_progress`, and the sidebar refreshes the active step every second. In the English UI you will see labels such as `Est. 10m`, `Elapsed 11m 48s`, and, when applicable, `1m 49s over`. Leaving `in_progress` — by completing, blocking, or moving back to `pending` — pauses the clock. Re-entering `in_progress` continues from the accumulated time. Finishing the plan or ending the run freezes it.
+- **Actual time.** A completed step keeps its final accumulated time. Expanding the step shows its timing details: `Estimated`, `Actual`, and, when over, `Over estimate`.
+- **An overrun is information, not a gate.** When actual time exceeds the estimate, the step heading shows how long it is over and displays `Why it ran over`. If the model has not supplied a reason by its next update, the sidebar says `Not explained yet — waiting for DSH to add the reason.` The tool result also reminds the model to add the reason on its next `plan_tree` update. An overrun does **not** change `approval`, does **not** count as `blocked`, does **not** block tools, and does **not** trigger a confirmation request.
+- **Reasons describe what happened.** On a later plan update, the model can add `overdueReason` (up to 500 characters) to the affected step — for example, explaining that a real test failure required fixing two edge cases and rerunning. The reason is retained on later updates. A new estimate does not erase already accumulated time, and extending an estimate does not require reconfirmation.
+- **Legacy plans remain readable.** Old logs without estimates or timing records still render; the plugin never invents elapsed time for them. Every node in a new `plan_tree` call must include `estimateMinutes`.
+
+### When DSH should check back
+
+| Continue directly within the confirmed scope | Stop, revise the plan, and ask first |
 | --- | --- |
-| 插件 | `@local/dsh-plan-tree` `0.1.0` |
-| 来源 | `link:` 当前工作区的 `dsh-plan-tree` 目录（本地源码安装） |
-| 状态 | enabled / installed / applied |
-| 实测 | 58/58 自动化测试通过；已重载并接受带 `estimateMinutes`、`approval:"approved"` 的真实计划。实际右侧栏显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及原因；进行中步骤的用时从 21 秒更新到 23 秒并继续累积 |
+| Use already-installed compilers, runtimes, package managers, and test commands | The required compiler, runtime, dependency, credential, or key file is missing and you must supply it or authorize installation |
+| Choose ordinary build flags, command syntax, a working directory, or temporary output locations | Switch the primary language, framework, architecture, or technical approach; install major new software |
+| Read additional project files, locate commands, edit code within the confirmed scope, fix typos | Change the user's goal, deliverables, scope, cost, risk, data destination, or newly required external permissions |
+| Rerun tests and handle transient failures that do not change the direction | A product or trade-off decision needs your input, or DSH is considering “trying a different approach” |
+| A step takes longer than estimated: continue the work and later record the factual reason | Time alone is never a reason to deviate, block, or ask for confirmation again |
 
-> **更新插件代码后**：本项目通过 `link:` 直接指向源码，但正在运行的 DSH 会缓存已加载的主机端模块。修改主机端代码后，在 DSH 插件管理中先停用再启用 `@local/dsh-plan-tree`（或重启 DSH）重新加载。本次耗时功能改版已执行同样的重载并验证新工具 schema、提示词、计时投影与界面全部生效。若面板界面没有同步变化，请刷新 DSH 界面。
+In short: **confirm the approach once, then work comfortably inside it; come back only when something essential is missing or the direction really changes.** Normal troubleshooting and retries within the same approach are not deviations.
 
-## 使用
+### When a plan is blocked
 
-### 你看到和经历的流程
+1. **Stop before taking the deviating action.** DSH does not silently switch the core approach or install a missing environment on its own.
+2. **State what is wrong.** It calls `plan_tree` with overall `approval:"pending"` and marks the affected step `blocked`, using `note` to explain the missing prerequisite or material change. It may propose alternative steps, but must not hide the blocker, mark it complete, or claim approval to get around the gate.
+3. **Present options and wait.** DSH explains the situation, impact, and concrete choices — with `ask_user_question` or directly in its reply — and waits for your explicit answer. Silence, your original request, or DSH's own recommendation does not count as fresh confirmation.
+4. **The guard pauses work tools.** While the current plan contains any `blocked` step, work tools such as `read`, `pwsh`, `apply_patch`, `web_search`, and `cua_run_code` are refused. Only `plan_tree` and `ask_user_question` are allowed.
+5. **Proceed only after your decision.** If you supply the missing resource or explicitly choose an alternative, DSH submits an unblocked revised plan with `approval:"approved"`, and the guard reopens. If you decline, it should offer another feasible option or stop.
 
-正常发任务即可，不需要额外操作。以“编译一个项目”为例：
+### For the model: the `plan_tree` tool
 
-1. **先给你看打算怎么做**：DSH 的第一个工具调用是 `plan_tree`（通常为 `approval:"pending"`，所有步骤 `pending`）。右侧栏自动切到「任务计划」并显示「待你确认」和「方案已展示，确认后执行」，你可以展开任一步骤看具体动作和所需工具。
-2. **只确认这一次**：模型简要复述目标和方案，问你是否按此执行。你可以直接说“对，就这么做”；想修改就告诉它改哪里。
-3. **在已确认范围内直接做**：它把同一方案标为 `approval:"approved"`、当前步骤设为 `in_progress`，守卫随之放行。此后用你电脑上已有的编译器/运行环境编译、读取项目文件、修改代码、运行命令和测试都属于已确认方案内的常规执行，不会再逐条请求确认。例如已有 `gcc`/`clang` 时直接选合适的一个和常规编译参数即可。
-4. **偏离很大时再问你**：如果编译环境根本没有、缺少必须的依赖或凭据、需要安装额外软件、需要换主要技术方案或改变范围/成本/风险，它必须停下：保留问题步骤为 `blocked`，修订计划为 `approval:"pending"`，说明缺什么、有什么选择，等你决定或补充资源。
-5. **你再次同意后才按新方案继续**：你若补充了缺失条件或选择了替代办法，模型用 `approval:"approved"` 写入修订后的无受阻方案，然后恢复执行。等待期间守卫会阻止工作工具。
-6. **过程持续可见**：顶部卡片实时显示正在读哪个文件、跑什么命令，点击步骤可看说明、工具与子步骤；进度随每次 `plan_tree` 更新刷新，步骤下方同时显示预估、已用/实际用时与超时说明。
+Each call replaces the whole tree. Every node must include a rough duration; optionally add what it does, which tools it needs, and its sub-steps:
 
-纯聊天无需计划。子代理任务不经过顶层守卫。守卫的确定性部分是“未确认不能工作、受阻不能工作”；“用户是否真的确认”属于提示词 + 工具状态约定，不是密码学校验（见边界说明）。
+```json
+{
+  "title": "Build and verify the local project",
+  "nodes": [
+    { "id": "inspect", "title": "Check the project layout and available compiler", "status": "pending", "estimateMinutes": 2 },
+    { "id": "build", "title": "Build with the existing local compiler", "status": "pending", "estimateMinutes": 5 },
+    { "id": "verify", "title": "Run the existing tests and summarize results", "status": "pending", "estimateMinutes": 3 }
+  ]
+}
+```
+
+Omitting `approval` is equivalent to `"pending"`. This is a proposal awaiting confirmation: save it, ask the user, and do not start work.
+
+After the user explicitly confirms, update the **same approach** to an executable state:
+
+```json
+{
+  "title": "Build and verify the local project",
+  "approval": "approved",
+  "nodes": [
+    { "id": "inspect", "title": "Check the project layout and available compiler", "status": "in_progress", "estimateMinutes": 2 },
+    { "id": "build", "title": "Build with the existing local compiler", "status": "pending", "estimateMinutes": 5 },
+    { "id": "verify", "title": "Run the existing tests and summarize results", "status": "pending", "estimateMinutes": 3 }
+  ]
+}
+```
+
+Within a confirmed approach, routine status changes, notes, file paths, ordinary flags, small implementation choices, and wording tweaks should be sent with `approval:"approved"` — do not ask again for every command. If a material deviation or missing prerequisite appears, submit the revised plan as `approval:"pending"` with the affected step `blocked`, then ask. If a step has already exceeded `estimateMinutes`, add its factual `overdueReason` on the next update while keeping `status` and `approval` truthful; do not pause work merely because of the overrun.
+
+### Node fields and limits
+
+`title` and each node's `id`, `title`, `status`, and `estimateMinutes` are required. Top-level `approval` is optional (`pending` or `approved`, default `pending`). Optional node fields are `parent`, `note`, `detail`, `tools`, `substeps`, and `overdueReason`; blank optional values are dropped. Older saved plans remain readable.
+
+| Field | Meaning and limits |
+| --- | --- |
+| `status` | `pending` (Not started), `in_progress`, `completed` (Done), or `blocked` (Blocked — explain why in `note`; this pauses the work guard). |
+| `parent` | `id` of another node; omit for a root node. Duplicate ids, unknown parents, and cycles are rejected. |
+| `detail` | What the step does: up to 1,000 characters describing concrete actions, target location, and expected result. |
+| `tools` | Up to 12 unique real DSH tool names, each up to 64 characters — for example `read`, `apply_patch`, `pwsh`, `web_search`. |
+| `substeps` | Up to 12 ordered actions. Each requires `title` (up to 160 characters) and may include `tool` (real DSH tool name, up to 64 characters) and `detail` (up to 600 characters). Use child nodes instead when an action needs its own status, timing, or hierarchy. |
+| `estimateMinutes` | Required positive number of minutes from `0.01` to `1440`, with at most two decimals. A workload estimate, not a deadline or approval condition. |
+| `overdueReason` | Add after actual time exceeds the estimate; up to 500 characters describing the real cause. Retained on later updates; the tool reminds the model to fill a missing reason on the next update. |
+
+Other limits: at most 80 nodes; plan title and node titles up to 160 characters; `id` up to 64; `note` up to 400. Overlong values or unknown fields return a clear input error. A failed call never replaces the previous valid plan; only a successful `plan_tree` result updates the tree.
+
+The guard checks the plan's `approval` and `blocked` state. After approval, progress updates should keep `approval:"approved"`; changing the plan back to `pending` or adding a `blocked` step closes the work gate again. `tools` and sub-step `tool` values state intent and do not prove that a tool was called — the live activity card reflects actual tool events.
+
+### Sidebar and live activity
+
+- **Auto-open.** When a new task plan appears, the right sidebar opens the **Task plan** tab. Switching to a historical conversation shows that conversation's saved plan without stealing the sidebar from the page you are viewing.
+- **Clear status.** The header prioritizes blocked or unconfirmed states. English labels include **Needs your OK**, **Confirmed scope**, **In progress**, **Action needed**, **Done**, and **Paused**; the plan chip distinguishes `Awaiting confirmation` from `Confirmed scope`.
+- **Concise activity.** The panel reads only existing `tool/call` and `tool/result` session events; it does not reveal the model's private reasoning. With a tool running, it shows what is happening and a compact target: a file name for reads, the command's `description` when available, the first patched file, a website host and path for fetches, or a search term. Long targets are truncated to one line. No raw parameter JSON or long command body is displayed.
+- **When no tool is running.** A pending proposal shows `Ready — waiting for your OK`; an approved plan shows the current or next step; a finished plan shows `Task complete`; a blocked step takes priority with a decision-needed message; an interrupted turn shows a paused state while keeping progress.
+- **Expand for detail.** Each step uses native `details/summary`, so clicking or pressing Enter/Space on a focused heading expands or collapses it. Expanded content includes **What this step does**, **Tools needed**, **Detailed steps**, and **Time** when available. Steps without details show a short fallback instead of an error, and native expansion state is not stored in the plan.
+- **Timing display.** Active steps update their elapsed time every second from a display-only browser timer. This does not write logs or alter the projection. If timing data or estimates are absent in an older plan, those labels are omitted rather than fabricated.
+
+### Guard behavior at a glance
+
+| Situation | Behavior |
+| --- | --- |
+| A new top-level task calls a work tool before creating a plan | Refused; the model is told to present its intended approach with `plan_tree` and get confirmation. |
+| A plan is saved with `approval:"pending"` and a work tool is called | Refused; DSH must ask you and save the same plan with `approval:"approved"` after you explicitly agree. |
+| `ask_user_question` is called before planning, while awaiting confirmation, or while blocked | Allowed — it is communication for clarification or confirmation, not execution. |
+| An approved plan has no blocked steps | Work tools run normally, including existing compilers/runtimes, ordinary flags, tests, and retries. |
+| A blocked step is added, or the plan becomes a pending revision | The work gate closes again. With any blocked step, only `plan_tree` and `ask_user_question` are allowed. |
+| `plan_tree` is called while waiting | Allowed, so DSH can record the blocker, submit a revision, or commit a user-confirmed unblocked plan. Work tools reopen only after a valid `approved` plan with no blockers. |
+| Pure chat or greetings | No plan is invented; the guard acts only when a tool is about to execute. |
+| Delegated sub-agent task | The top-level planning prompt and guard are bypassed. |
+| Installing or hot-reloading while a turn is already running | That in-flight turn is exempt from the missing-plan gate. Legacy saved plans without `approval` are treated as approved to avoid breaking an active task; an explicit `pending` revision still needs confirmation. The next turn returns to the normal gate. |
+| Plan validation fails | A clear input error is returned, the previous valid plan stays in place, and the work gate remains closed until the current turn has a valid confirmed plan. |
+| A new turn starts | The previous turn's plan is cleared. A new confirmed plan is required; a new pending proposal opens the sidebar automatically. |
+| Switching to a historical conversation | Its saved plan is shown, but the right sidebar is not taken over. |
+
+If the projection is temporarily unavailable, the guard fails open so DSH remains usable. A closed sidebar tab hides the panel only; it does not disable the tool or guard.
+
+### Validation and tests
+
+The suite contains 58 `node:test` cases covering plan validation and limits, estimates and overdue reasons, timing start/pause/resume/freeze across turns, projection snapshots, informational-only overdue reminders, default/validation of approval fields, step details and sub-steps, activity summaries, the projection state machine, the pre-confirmation and blocked gates, approved-scope execution and re-confirmation of revisions, host registration, client registration and auto-open, native expandable details, timing UI, English/Chinese UI copy, legacy fallback, and completion-card counts.
+
+Run the tests from the repository root:
+
+```powershell
+# If Node is not on PATH, use DSH's bundled runtime:
+$node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+& $node --test --test-isolation=none "test/*.test.mjs"
+```
+
+If Node is already on PATH: `npm test`.
+
+Verified on **2026-12-20** with the timing release:
+
+- **Automated:** `58/58` passed. The host accepts the timing schema after reload; DSH validates tool schemas against a subset that does not support `minimum`/`maximum`, so the range is enforced at runtime by `normalizePlan` and covered by tests.
+- **Real reload and plan write:** After disabling and re-enabling the host plugin, DSH accepted a real five-step plan containing `estimateMinutes`, `approval:"approved"`, and step details.
+- **Real window:** The sidebar showed `Est. 10m`, `Elapsed 11m 48s`, and `1m 49s over` together with the actual overdue reason. The next active step advanced from `21s` to `23s` while being observed, proving that live timing updates between tool events. Status, details, and progress remained functional. See the English [timing screenshot](docs/plan-tree-timing.en.png) and [expanded details screenshot](docs/plan-tree-expanded.en.png), both cropped from the real DSH window.
+
+Earlier verification on **2026-12-19** established the plan-first confirmation flow: live hot-reload injected the new prompt, a real confirmed four-step plan was accepted, and the window showed only this plugin's **Task plan** tab. Deliberate rejection paths (pending or blocked plans left in the active conversation) are exercised by the unit and host tests rather than by halting the user's real task. Consent itself is interpreted from the user's reply by the model; the guard enforces the recorded state and cannot authenticate whether the reply truly occurred.
+
+### Install, update, and remove
+
+This repository is a local DSH bundle. Load it from its directory through DSH's plugin management; the validated development setup links the folder into the desktop profile. There is no build step and no third-party dependency to install. The current working copy is `@local/dsh-plan-tree` `0.1.0`, enabled and applied in the DSH desktop profile used for testing.
+
+DSH caches loaded host modules. After changing host-side code, disable and re-enable `@local/dsh-plan-tree` in DSH's plugin manager, or restart DSH. Refresh the DSH UI if client-side changes are not yet visible. The plugin uses DSH extension APIs, including sessions, projections, `tools.guard`, and right-sidebar slots; after upgrading DSH, rerun the tests and check the live UI.
+
+To stop using it, disable or remove the plugin in DSH's plugin manager. Disabling the plugin removes both the panel and the guard. Closing only the sidebar tab hides the visual panel; the planning tool and guard remain active.
+
+### Project layout
+
+```text
+dsh-plan-tree/
+├─ index.js                 # Host: tool, system prompt, guard, projection registration
+├─ client.js                # Browser: styles, English/Chinese UI, sidebar tab, auto-open
+├─ cordis.patch.yml         # Bundle patch that inserts the plan-tree row
+├─ lib/
+│  ├─ plan.js               # Plan schema, approval state, validation, policy text
+│  ├─ activity.js           # Concise one-line summaries from tool arguments
+│  ├─ projection.js         # Session events → plan/approval/time/activity view
+│  ├─ timing.js             # Pure timing, overrun detection, missing-reason checks
+│  └─ guard.js              # Plan-first, confirmed-scope, blocked-authorization gate
+├─ locale/                  # Plugin-manager metadata translations
+├─ scripts/verify-session.mjs
+├─ test/                    # 58 node:test cases
+└─ docs/DESIGN.md           # Architecture, state machine, contracts, trade-offs
+```
+
+[Back to top](#dsh-plan-tree)
+
+---
+
+## 简体中文
+
+> **先让你看见打算怎么做，得到一次确认后再动手。** 获批后在方案范围内推进，只有方向变了或缺了必要的东西才再来问你。
+
+`dsh-plan-tree` 是一个无需构建、零第三方依赖的 DeepSeek Harness（DSH）插件。它把 AI 的执行思路变成右侧边栏里一棵实时、可展开的任务计划树：用精简的话告诉你它此刻在做什么、每一步进展到哪里、是否有事情需要你决定。
+
+![中文界面的右侧栏实时展示预估、已用时间与超时原因](docs/plan-tree-timing.zh.png)
+
+### 核心特性
+
+- **先展示，再开工。** 每个新任务先调用 `plan_tree`，在侧边栏展示打算怎么执行，状态为「待你确认」。确认前，工作工具保持锁定。
+- **确认一次，范围内直接做。** 你明确同意后，DSH 确认同一方案并直接推进。读取项目文件、修改已确认范围内的代码、使用本机已有的编译器或运行环境、选择常规编译参数、运行测试、处理不改变方向的瞬时失败，都不需要反复请求许可。
+- **重大偏离或缺前置条件，才再次确认。** 如果必须换主要技术路线、改变目标或范围、扩大成本或风险，或者缺少编译器、依赖、凭据、关键文件等必要资源，DSH 必须先停下，把受影响的步骤标为「受阻」，说明情况和可选办法。
+- **精简的实时活动。** 边栏顶部用一句话显示此刻正在做什么，例如正在读取某个文件或运行某条命令，并随计划推进刷新进度。
+- **每一步都能展开。** 点击步骤可查看它要做什么、需要哪些真实 DSH 工具，以及按顺序排列的详细子步骤。
+- **时间也看得见。** 每一步显示预计用时；开始时显示每秒累积的已用时间，完成后保留实际用时。超出预估只显示超了多久和原因，绝不因此暂停工作、改变审批或要求再次确认。
+
+### 任务如何推进
+
+像平常一样给 DSH 发任务即可，不需要额外操作。以“编译一个项目”为例：
+
+1. **先让你看打算怎么做。** 第一个工具调用是 `plan_tree`，通常为 `approval:"pending"`，所有步骤 `pending`。右侧栏自动打开「任务计划」，显示「待你确认」和「方案已展示，确认后执行」。此时已经可以展开任一步骤查看说明和所需工具。
+2. **只确认这一次。** DSH 简要复述目标和思路，问你是否按此执行。你可以直接说“对，就这么做”；想调整就告诉它改哪里。
+3. **在已确认范围内直接做。** DSH 把同一方案更新为 `approval:"approved"`，当前步骤设为 `in_progress`，守卫随之放行。已有的编译器或运行环境、项目文件、代码编辑、命令和测试属于已确认范围内的常规执行，不再逐条询问。例如本机已有 `gcc` 或 `clang` 时，可以直接选择合适的一个并使用常规参数。
+4. **出现重大偏离前先停下。** 如果根本没有所需的编译器或环境、缺少必要的依赖或凭据、必须安装额外软件，或者 DSH 想更换核心技术方案、改变范围、成本或风险，它必须先停止：保持受影响步骤为受阻，提交 `approval:"pending"` 的修订计划，并解释缺什么、有哪些选择。
+5. **获得你的明确决定后再继续。** 你补充了缺失资源或选择了替代办法后，DSH 用无受阻的修订计划和 `approval:"approved"` 记录你的决定，然后恢复执行。计划受阻期间，守卫会拒绝工作工具。
+6. **过程持续可见。** 顶部实时卡片显示当前操作的文件、命令或其他动作；计划树显示进度和每步耗时；展开步骤即可看到理解和核对工作所需的详情。
+
+纯聊天无需生成计划。被委派的子代理任务不经过顶层计划守卫。守卫能确定地执行“没有确认不能工作、受阻不能工作”；“用户是否真的确认”属于提示词与工具状态约定，不是密码学认证，详见[守卫行为](#守卫行为一览)。
 
 ### 每步耗时与超时说明
 
-- **预估**：模型在生成计划时给每个节点填 `estimateMinutes`，表示从该步骤开始到完成的大致动手工作量，单位分钟，范围 `0.01–1440`、最多两位小数；它是粗略规划值，不是截止期限，也不把等待用户的时间算进去。
-- **实时已用**：步骤首次进入 `in_progress` 后开始计时，侧栏每秒刷新显示「已用 …」。离开 `in_progress`（完成、受阻或暂停回 `pending`）时停下；再次进入则接着累计。全部完成或任务中断后冻结，不再增长。
-- **实际用时**：完成后保留最终累计值；展开步骤时可在「耗时」区看到「预计用时」「实际用时」，超时则还有「超出预估」。
-- **超时只是信息**：当实际用时超过该步骤的预估时，标题行显示醒目的「超时 …」并显示「超时原因 …」。如果模型下次更新时尚未填写 `overdueReason`，界面会诚实提示「尚未说明，等待 DSH 补充。」；工具返回也会提醒模型在下次 `plan_tree` 补上原因。它**不会**改变审批状态、不计为 `blocked`、不拦截工作工具、不触发确认请求；模型按已确认方案继续执行即可。
-- **原因来自实际经过**：模型在下一次计划更新中为该步骤补充 `overdueReason`（最多 500 字），例如某个真实测试失败后修了两处边界再重跑。新的预估不会抹掉已经累计的时间，也无需通过再次确认来“延长”预估。
-- **旧计划兼容**：旧日志里没有预估/计时数据的节点仍能显示，界面不会编造实际用时；新调用中每个节点都要填 `estimateMinutes`。
+- **预估。** 模型在生成计划时给每个节点填写 `estimateMinutes`，表示该步骤从开始到完成的大致动手工作量。可接受范围为 `0.01–1440` 分钟，最多保留两位小数。它是规划用的粗略估计，不是截止期限，也不包含等待你答复的时间。
+- **实时已用。** 步骤首次进入 `in_progress` 后开始计时，侧栏每秒刷新。中文界面会显示「预计 10 分钟」「已用 11 分 48 秒」，超时时显示「超时 1 分 49 秒」。离开 `in_progress`（完成、受阻或退回 `pending`）时暂停计时，再次进入则从已累计的时间继续。全部完成、回合结束或任务中断后冻结。
+- **实际用时。** 已完成的步骤保留最终累计时间；展开步骤时可在「耗时」区看到「预计用时」「实际用时」，超时则还有「超出预估」。
+- **超时只是信息，不是闸门。** 实际用时超过预估时，标题行显示超出多久和「超时原因」。如果模型在下次更新时尚未补充原因，界面会如实显示「尚未说明，等待 DSH 补充。」；工具返回也会提醒模型在下次 `plan_tree` 中补上原因。超时**不会**改变 `approval`、**不会**把步骤算成 `blocked`、**不会**拦截工作工具，也**不会**触发确认请求。模型应在已确认的方案内继续完成工作。
+- **原因来自实际经过。** 模型可在后续计划更新中为步骤添加 `overdueReason`（最多 500 字），例如说明某个真实测试失败后需要修两处边界再重跑。原因会保留到之后的更新。新的预估不会抹掉已经累计的时间，延长预估也不需要再次确认。
+- **兼容旧计划。** 旧日志里没有预估或计时记录的节点仍可正常显示，界面不会编造已用时间。新调用中的每个节点都必须提供 `estimateMinutes`。
 
-### 什么时候要再次确认
+### 何时需要再次确认
 
 | 直接做，不用反复问 | 先停下，修订计划并请求确认 |
 | --- | --- |
-| 使用已安装的编译器、运行时、包管理器和测试命令 | 方案的编译器/运行时/依赖/凭据/关键文件不存在，需要你补充或授权安装 |
-| 选择常规编译参数、命令写法、工作目录、临时输出位置 | 换主要语言、框架、架构、技术路线，或安装新的主要软件 |
-| 读取额外项目文件、定位命令、修改已确认范围内的代码、修笔误 | 改变用户目标、交付物、范围、成本、风险、数据去向或新增外部权限 |
-| 重跑测试、处理不改变方向的瞬时失败 | 需要用户提供资源或做产品/取舍决定，或自己打算“先换个办法试试” |
-| 某步比预估多花了一些时间，继续完成并补记实际原因 | 耗时本身从不构成改道、阻塞或再次确认的理由 |
+| 使用已经安装的编译器、运行时、包管理器和测试命令 | 所需的编译器、运行时、依赖、凭据或关键文件不存在，需要你补充或授权安装 |
+| 选择常规编译参数、命令写法、工作目录或临时输出位置 | 更换主要语言、框架、架构或技术路线，安装新的主要软件 |
+| 读取额外的项目文件、定位命令、修改已确认范围内的代码、修笔误 | 改变用户目标、交付物、范围、成本、风险、数据去向，或新增外部权限 |
+| 重跑测试，处理不改变方向的瞬时失败 | 需要你做产品决定或取舍，或 DSH 打算“先换个办法试试” |
+| 某一步比预估多花了时间：继续完成，随后补记真实原因 | 耗时本身从不构成改道、阻塞或再次确认的理由 |
 
-简而言之：**确认一次方案，范围内放心做；真正缺东西或方向变了才来问你。** 常规排查和同方案内重试不算偏离。
+简而言之：**确认一次方案，范围内放心做；真正缺东西或方向变了才来问你。** 常规排查和同一方案内的重试不算偏离。
 
-### 方案受阻时，提示词和守卫怎么配合
+### 方案受阻时怎么办
 
-1. **停在偏离动作之前**：模型不自行切换主要方案，也不擅自安装缺失环境。
-2. **写清楚为什么**：调用 `plan_tree`，整体改为 `approval:"pending"`，把受影响的步骤设为 `blocked` 并在 `note` 写明缺失条件或重大变化；可以提出替代步骤，但不要清掉或少报受阻原因，也不要设成已确认或已完成来绕过。
-3. **给你选项并等待**：模型说明现状、影响与具体选项，可用 `ask_user_question` 或直接在回复里提问，然后等待你的明确答复。沉默、你最初的需求或模型自己的推荐都不算再次确认。
-4. **等待期间由守卫暂停工作工具**：当前计划只要含有 `blocked` 步骤，`read`、`pwsh`、`apply_patch`、`web_search`、`cua_run_code` 等工作工具都会被拒绝；只允许 `plan_tree` 与 `ask_user_question`。
-5. **得到你的明确决定后**：如果你补充了缺少的环境且方向不变，或明确选择了替代方案，模型用修订后的无受阻计划、`approval:"approved"` 重新确认，守卫才重新放行。若你拒绝，它应另提可行选项或停止。
+1. **停在偏离动作之前。** DSH 不会悄悄更换核心方案，也不会擅自安装缺失的环境。
+2. **写清楚问题。** 它会调用 `plan_tree`，把整体状态设为 `approval:"pending"`，把受影响的步骤设为 `blocked`，并在 `note` 中写明缺少的条件或重大变化。它可以提出替代步骤，但不得隐瞒或淡化阻塞原因，也不得把步骤改成已完成或伪称已获批准来绕过闸门。
+3. **给出选择并等待。** DSH 会说明现状、影响和具体选项（可以通过 `ask_user_question` 或直接在回复中提问），然后等待你的明确答复。沉默、你最初的需求或 DSH 自己的推荐都不算新的确认。
+4. **等待期间由守卫暂停工作工具。** 当前计划只要包含任一 `blocked` 步骤，`read`、`pwsh`、`apply_patch`、`web_search`、`cua_run_code` 等工作工具都会被拒绝，只允许 `plan_tree` 和 `ask_user_question`。
+5. **得到你的明确决定后再继续。** 如果你补充了缺失资源，或明确选择了替代办法，DSH 会提交无受阻的修订计划并将 `approval` 设为 `"approved"`，守卫随后重新放行。如果你拒绝，它应另提可行选项或停止。
 
-> 上下文提示：此前试装对比过的社区插件 Progress Tree（`@local/dsh-progress-tree`）已按你的要求移除；右侧栏只有本插件的「任务计划」。当前提示词与守卫也不包含 `progress_*` 工具或其豁免。
+### 给模型：`plan_tree` 工具
 
-### 对模型：`plan_tree` 工具
-
-`plan_tree` 每次替换整棵树。新的计划中每个步骤都要给大致用时；还可以填写做什么、所需工具与子步骤：
+每次调用都会替换整棵树。每个节点都必须给出大致耗时，还可以填写做什么、所需工具和有序子步骤：
 
 ```json
 {
@@ -85,9 +267,9 @@
 }
 ```
 
-省略 `approval` 等价于 `"pending"`：这是待确认的提案，保存后应询问用户，不能开始工作。
+省略 `approval` 等价于 `"pending"`。这是等待确认的提案：保存后应向用户说明并询问，此时不能开始工作。
 
-用户明确确认后，把**同一方案**（可以加已规划的详情、保持方案实质相同）更新为可执行状态：
+用户明确确认后，把**同一方案**更新为可执行状态：
 
 ```json
 {
@@ -101,98 +283,101 @@
 }
 ```
 
-获批后，范围内的常规状态变化、备注、文件路径、参数选择、小实现选择和小标题润色直接用 `approval:"approved"` 更新即可；不要因为每个常规命令重新问，也不要未经确认忽然把方向改成另一个方案。若发现需要重大改道或缺少前置条件，提交修订的 `approval:"pending"` 计划并把相关节点设为 `blocked`，问清楚后再继续。如果某个步骤实际用时已超过 `estimateMinutes`，在下次更新中给它加 `overdueReason`，状态与 `approval` 保持真实进展即可，不必因此暂停工作。
+获批后，范围内的常规状态变化、备注、文件路径、普通参数、小实现选择、测试与重试都应以 `approval:"approved"` 更新，不要为每条命令重新询问。若发现重大偏离或缺少前置条件，应提交 `approval:"pending"` 的修订计划，把受影响步骤设为 `blocked`，然后询问。若某步骤实际用时已超过 `estimateMinutes`，在下次更新中补充符合事实的 `overdueReason`，同时如实保持 `status` 和 `approval`；不要仅因超时暂停工作。
 
-### 节点、详情与限制
+### 节点字段与限制
 
-- `title` 和每个节点的 `id` / `title` / `status` / `estimateMinutes` 必填；顶层 `approval` 可选，只能是 `pending` 或 `approved`，默认 `pending`。`parent`、`note`、`detail`、`tools`、`substeps`、`overdueReason` 可选；空可选值会被丢弃，旧格式计划仍然可读。
-- `status`：`pending` 待开始、`in_progress` 进行中、`completed` 已完成、`blocked` 受阻（在 `note` 写原因；会触发暂停工作的守卫）。
-- `parent` 指向另一个节点的 `id` 即成为其子节点；缺省为根节点。重复 `id`、不存在的父节点、环都会被拒绝。
-- `detail`（做什么）：最多 1000 字的步骤说明，写清具体动作、目标位置和预期结果。
-- `tools`（需要什么工具）：最多 12 个去重后的真实 DSH 工具名，每个最多 64 字，如 `read`、`apply_patch`、`pwsh`、`web_search`。
-- `substeps`（怎么做）：最多 12 个有序动作，每项必须有 `title`（最多 160 字），可选 `tool`（真实 DSH 工具名，最多 64 字）与 `detail`（最多 600 字）。需要独立状态/进度/层级时改用子节点。
-- `estimateMinutes`（预计用时）：必填的正数分钟，范围 `0.01–1440`，最多保留两位小数；用于给用户一个工作量预期，不是承诺或审批条件。
-- `overdueReason`（超时原因）：只在步骤实际超过预估后填写，最多 500 字，写真实成因而不是泛泛的“花得久”。原因会保留到后续更新；旧的未承接原因在下次 `plan_tree` 时由工具结果提醒补齐。
-- 限制：最多 80 个节点；标题与节点标题最多 160 字；`id` 最多 64 字；`note` 最多 400 字。超长或未知字段会返回明确输入错误；校验失败不会覆盖上一份有效计划。
-- 成功 `plan_tree` 才替换当前计划。获批后在范围内更新计划要保持 `approval:"approved"`；将计划改为 `pending` 或出现 `blocked` 都会再次关上工作闸门。
-- `tools` 与子步骤的 `tool` 是计划中的意图，不代表已成功调用；真实执行进展以顶部实时活动为准。
+顶层 `title` 和每个节点的 `id`、`title`、`status`、`estimateMinutes` 必填。顶层 `approval` 可选，只能是 `pending` 或 `approved`，省略默认为 `pending`。节点可选字段为 `parent`、`note`、`detail`、`tools`、`substeps` 和 `overdueReason`；空的可选值会被丢弃。旧格式的已保存计划仍可读取。
 
-### 实时活动怎么来的
-
-面板只读取会话日志中已有的 `tool/call` 与 `tool/result` 事件，不偷听模型思维：
-
-- 有未完成的工具调用时显示「此刻正在」+ 精简动作 + 目标；读取显示文件名，命令优先显示 `description`，补丁显示首个文件名，网页只显示主机与路径，搜索显示关键词。目标超过 80 字符会截断成一行。
-- 没有进行中的工具调用时：待确认方案显示「方案已展示，确认后执行」；已确认方案回退显示当前 `in_progress` 步骤或下一步；全部完成显示「本轮任务已完成」；有受阻步骤时优先显示「有步骤卡住了，需要你决定」；回合中断显示已暂停并保留进度。
-- 未识别的工具仍显示通用动词和原始工具名，不会空白或报错。
-
-## 行为细节
-
-| 场景 | 行为 |
+| 字段 | 含义与限制 |
 | --- | --- |
-| 新顶层任务尚未有本轮计划就调用工作工具 | 被拒绝并提示先 `plan_tree` 展示打算怎么执行，再向用户确认 |
-| 方案已保存但 `approval` 为 `pending` 时调用工作工具 | 被拒绝并提示向用户确认；只有用户明确同意后以同方案 `approval:"approved"` 保存才开放 |
-| 尚未规划、待确认或受阻时调用 `ask_user_question` | 放行，用于澄清需求或请求确认；它是沟通，不是执行 |
-| 已确认且无 `blocked` 时调用工作工具 | 正常执行；包括使用已有编译器/运行环境、常规参数、测试与重试；后续获批更新仍保持开放 |
-| 已确认方案里加入受阻步骤，或更新为待确认修订 | 工作工具再次被拒；修订待批准，受阻时更严格只允许 `plan_tree` 与 `ask_user_question` |
-| 等待期间调用 `plan_tree` | 放行，用来标记受阻、写修订待确认或写入用户已确认的无受阻方案；写入有效 `approved` 且无受阻后工作工具才恢复 |
-| 纯聊天/打招呼 | 提示要求无需计划；守卫不会凭空生成虚假计划 |
-| 子代理任务 | 跳过“先计划”提示与守卫，不干扰委派工作 |
-| 插件安装/热更新时已经在进行的回合 | 守卫豁免该在途回合的无计划状态；旧版没有 `approval` 字段的已保存计划也按已确认处理，避免升级卡住当前任务。下一回合恢复正常守卫；显式 `pending` 修订即使在旧回合也要确认 |
-| 计划校验失败 | 返回输入错误；不发布失败计划；守卫仍拦截，直到本轮有有效已确认方案 |
-| 新回合开始 | 上一回合计划清空；新的待确认方案保存后自动打开边栏 |
-| 切换会话查看旧计划 | 保留并展示该会话计划，但不强行抢占右侧栏 |
-| 点击步骤标题行 | 用原生 `details/summary` 展开或收起；折叠保留状态图标、标题与简短说明，展开显示做什么、所需工具与有序子步骤 |
-| 步骤进入 `in_progress` | 计时开始并显示「已用 …」；侧栏每秒刷新，服务端只按提交的会话事件推进计时 |
-| 步骤完成、受阻或切回 `pending` | 立即冻结当前累计；再次进入进行中时继续累加，不重复计算非进行中的间隔；回合结束也会冻结 |
-| 实际用时超过该步骤预估 | 显示「超时 …」和「超时原因 …」，提醒模型下次补事实原因；不拦截、不改审批、不触发确认 |
-| 旧计划或步骤缺少详情/审批字段 | 缺少详情时正常显示并给回退提示；升级后旧计划缺少审批字段按已确认处理，不报错 |
-| 面板加载中/投影尚未到达 | 显示骨架屏；投影不可用时守卫 fail-open，避免让 DSH 整体不可用 |
+| `status` | `pending` 待开始、`in_progress` 进行中、`completed` 已完成、`blocked` 受阻（须在 `note` 说明原因；会暂停工作守卫）。 |
+| `parent` | 另一个节点的 `id`；省略则为根节点。重复 id、不存在的父节点和环都会被拒绝。 |
+| `detail` | 该步骤做什么：最多 1,000 字，写清具体动作、目标位置和预期结果。 |
+| `tools` | 最多 12 个去重后的真实 DSH 工具名，每个最多 64 字，例如 `read`、`apply_patch`、`pwsh`、`web_search`。 |
+| `substeps` | 最多 12 个有序动作。每项必须有 `title`（最多 160 字），可选 `tool`（真实 DSH 工具名，最多 64 字）和 `detail`（最多 600 字）。需要独立状态、计时或层级时，请改用子节点。 |
+| `estimateMinutes` | 必填的正数分钟数，范围 `0.01–1440`，最多两位小数。它是工作量预估，不是截止期限或审批条件。 |
+| `overdueReason` | 实际用时超过预估后填写；最多 500 字，说明真实经过。后续更新会保留原因；缺失时工具结果会提醒模型在下次更新补上。 |
 
-## 验证
+其他限制：最多 80 个节点；计划标题和节点标题最多 160 字；`id` 最多 64 字；`note` 最多 400 字。超长或未知字段会返回明确的输入错误。失败的调用不会覆盖上一份有效计划；只有成功的 `plan_tree` 结果才会更新计划树。
 
-58 个 `node:test` 用例覆盖计划校验与边界、耗时预估与超时原因校验、计时开始/暂停/恢复/冻结与跨回合、投影计时快照、超时提醒不闸门、审批字段默认/校验、步骤详情与子步骤、活动摘要、投影状态机、确认前门禁、获批范围内放行与待确认修订再关门、受阻闸门、主机注册、客户端注册/自动打开、原生可展开结构、计时与超时界面、待确认/已确认/受阻界面、双语文案、旧计划回退与完成卡片计数回归：
+守卫检查计划的 `approval` 与 `blocked` 状态。获批后进行进度更新应保留 `approval:"approved"`；把计划改回 `pending` 或加入受阻步骤，都会再次关上工作闸门。`tools` 和子步骤的 `tool` 只是计划中的意图，不代表工具已经成功调用；实际动作以实时活动卡片为准。
+
+### 侧栏与实时活动
+
+- **自动打开。** 新任务出现计划时会自动打开右侧栏的「任务计划」页签。切换到历史会话时，可查看该会话保存的计划，但不会从你正在看的页面强行抢走侧栏。
+- **状态清楚。** 标题优先显示受阻或待确认。中文标签包括「待你确认」「已确认范围」「进行中」「需要处理」「已完成」「已暂停」；计划徽标区分「待确认」与「已确认范围」。
+- **精简展示正在做什么。** 面板只读取会话日志中已有的 `tool/call` 与 `tool/result` 事件，不公开模型的私有推理。有工具调用进行时显示动作和简短目标：读取显示文件名，命令优先显示 `description`，补丁显示第一个修改的文件，网页获取只显示主机与路径，搜索显示关键词。过长目标会截成一行；不显示原始参数 JSON 或冗长命令正文。
+- **没有工具调用时。** 待确认方案显示「方案已展示，确认后执行」；已获批方案显示当前或下一步骤；全部完成显示「本轮任务已完成」；有受阻步骤时优先显示需要你决定；回合中断显示已暂停并保留进度。
+- **展开看详情。** 每个步骤使用浏览器原生 `details/summary`，鼠标点击，或键盘聚焦后按 Enter/空格都能展开、收起。展开区按情况显示「做什么」「需要工具」「详细步骤」和「耗时」。旧步骤没有详情时显示简短回退说明，不报错；原生展开状态不会写回计划视图。
+- **计时只是显示层刷新。** 活动的步骤每秒在浏览器本地更新已用时间，不写日志，也不改变投影数据。旧计划缺少预估或计时记录时，不显示对应标签，绝不编造数据。
+
+### 守卫行为一览
+
+| 情况 | 行为 |
+| --- | --- |
+| 新顶层任务还没有计划就调用工作工具 | 被拒绝，并提示先用 `plan_tree` 展示打算怎么执行、向用户确认。 |
+| 已保存计划但 `approval:"pending"` 时调用工作工具 | 被拒绝；必须询问用户，并在用户明确同意后以同一方案写入 `approval:"approved"`。 |
+| 尚未规划、待确认或受阻时调用 `ask_user_question` | 放行；它是澄清或确认用的沟通工具，不是执行工具。 |
+| 计划已获批且没有受阻步骤 | 工作工具正常运行，包括本机已有编译器/运行环境、常规参数、测试和重试。 |
+| 已获批准的计划新增受阻步骤，或变为待确认修订 | 工作闸门再次关闭。存在受阻步骤时只允许 `plan_tree` 与 `ask_user_question`。 |
+| 等待期间调用 `plan_tree` | 放行，用于记录阻塞、提交修订，或写入用户已确认的无受阻方案；之后仍须有有效、获批且无受阻的计划才恢复工作工具。 |
+| 纯聊天或打招呼 | 不凭空生成计划；守卫只在工具将要执行时生效。 |
+| 被委派的子代理任务 | 跳过顶层计划提示与守卫，不干扰委派工作。 |
+| 插件安装或热更新时，回合已经在运行 | 该在途回合豁免“尚无本轮计划”的限制，避免插入当前工作。旧版已保存计划若缺少 `approval` 字段，按已批准处理；显式的 `pending` 修订仍需确认。下一回合恢复正常守卫。 |
+| 计划校验失败 | 返回明确的输入错误，保留上一份有效计划；在本轮有有效已确认计划前，守卫仍拦截工作工具。 |
+| 新回合开始 | 清空上一回合的计划；新的工作需先确认新方案，新的待确认提案会自动打开侧栏。 |
+| 切换到历史会话 | 保留并展示该会话的计划，但不抢占右侧栏。 |
+
+如果投影暂时不可用，守卫会 fail-open，避免让整个 DSH 不可用。只关闭侧栏页签仅隐藏面板，不会停用计划工具或守卫。
+
+### 验证与测试
+
+测试套件包含 58 个 `node:test` 用例，覆盖计划校验与限制、耗时预估与超时原因、跨回合的计时开始/暂停/恢复/冻结、投影计时快照、超时只软提醒不设闸门、审批字段默认值与校验、步骤详情与子步骤、活动摘要、投影状态机、确认前门禁与受阻门禁、获批范围内执行及修订再确认、宿主注册、客户端注册与自动打开、原生可展开结构、计时界面、中英文界面文案、旧计划回退，以及完成卡片计数回归。
+
+在仓库根目录运行测试：
 
 ```powershell
-# 在本目录运行。若 PATH 中没有 Node，可使用 DSH 自带运行时：
+# 如果 PATH 中没有 Node，可以使用 DSH 自带运行时：
 $node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
 & $node --test --test-isolation=none "test/*.test.mjs"
 ```
 
-真实验证记录：
+如果 PATH 中已有 Node，也可直接运行 `npm test`。
 
-**2026-12-20 耗时版**：
+**2026-12-20 耗时版实测：**
 
-- **自动化**：DSH 自带 Node 运行 `--test --test-isolation=none test/*.test.mjs`，`58/58` 通过。`test/timing.test.mjs` 新增纯函数计时覆盖；`plan/projection/host/client` 测试分别补齐校验、状态机、提醒与真实 UI 渲染断言。
-- **实际重载与运行**：插件先停用再启用 `include:plan-tree` 时，宿主按真实工具 JSON Schema 子集校验注册（已移除不受支持的 `minimum/maximum` 关键字，范围由应用层校验）。重载成功后，策略含耗时说明，真实调用带 `estimateMinutes` 的 5 步 `plan_tree` 保存成功。
-- **真实窗口验收**：右侧栏显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及「超时原因 …」；下一步显示「预计 8 分钟 · 已用 21 秒」，再次观察已更新为「已用 23 秒」，证明实时计时在走。任务完成状态与步骤详情保持可用。[耗时验收截图](docs/plan-tree-timing.png)来自实际窗口。
+- **自动化：** `58/58` 通过。DSH 对工具 schema 的支持是其子集，不接受 `minimum`/`maximum` 关键字，因此范围由 `normalizePlan` 在运行时强制校验并有测试覆盖；重载后宿主接受了耗时版 schema。
+- **真实重载与计划写入：** 先停用再启用主机端插件后，DSH 成功接受了包含 `estimateMinutes`、`approval:"approved"` 和步骤详情的真实五步计划。
+- **真实窗口验收：** 右侧栏实际显示「预计 10 分钟」「已用 11 分 48 秒」「超时 1 分 49 秒」及真实超时原因；下一步活动步骤在观察期间从 `21 秒` 增长到 `23 秒`，证明没有新工具事件时计时也在刷新。状态、详情和进度均保持正常。截图来自真实 DSH 窗口的中文界面：[耗时验收](docs/plan-tree-timing.zh.png)、[步骤详情验收](docs/plan-tree-expanded.zh.png)。
 
-**2026-12-19 确认流程版**：
+**2026-12-19 确认流程版实测：** 运行中热重载后新提示词已生效，真实提交并获批了四步计划；实际窗口只显示本插件的「任务计划」页签。没有在用户正在使用的对话里故意留下 `pending` 或 `blocked` 计划来演示拒绝路径，相关拒绝/放行逻辑由真实插件入口的单元与宿主测试覆盖。你是否确认由模型理解你的答复，守卫只能强制记录下来的状态，不能验证答复本身是否真实发生。
 
-- **当时自动化**：确认流程版 `41/41` 通过。`test/guard.test.mjs` 覆盖：新回合无计划拒绝；保存 `pending` 后工作工具仍拒绝；写入 `approved` 后 `read`/`pwsh`/`apply_patch`/`web_search`/`cua_run_code` 等放行；获批后常规进度更新不重复弹窗；新方案改回 `pending` 又会拦截；已确认方案出现 `blocked` 即使有进行中步骤也拦截；用户决定后无受阻 `approved` 修订才放行；下一回合重新要求先提案确认；旧版缺审批字段的在途计划兼容；子代理与 `ask_user_question` 不受影响。
-- **投影与渲染**：`test/projection.test.mjs` 确认审批状态只随成功的 `plan_tree` 结果更新、失败/畸形修订不覆盖、旧日志缺少字段回退安全；`test/client.test.mjs` 用真实 `client.js` 验证待确认时显示「待你确认」「方案已展示，确认后执行」且不显示进行中标记；已确认时显示「已确认范围」与当前活动；有受阻步骤时优先显示警告而非进行中；以及原生展开后的说明、工具和有序子步骤。
-- **运行中重载**：在插件管理停用再启用 `include:plan-tree` 后，实时会话立刻收到新版“展示思路 → 确认一次 → 范围内执行 → 仅重大偏离/缺前置条件再确认”的提示；随后带 `approval:"approved"` 的真实 `plan_tree` 调用成功，返回 `Plan saved (approved): …`。
-- **真实窗口**：通过 CUA 在 DSH 实际窗口确认右侧栏只有「任务计划」页签，进度更新后显示「已确认范围」徽标与当前步骤；展开节点能读到「做什么」「需要调用」「详细步骤」以及对应工具与子步骤。下面的[右侧栏验收截图](docs/plan-tree-expanded.png)来自实际窗口。
-- **还没在真实会话中强制演示拒绝路径**：没有在用户正在使用的任务里故意把计划留成 `pending` 或 `blocked` 来“演示卡住”，以免妨碍当前工作；这两条闸门的确定性拒绝/放行由真实插件入口的单测与宿主测试覆盖。是否真的取得用户确认是模型对语义的理解，守卫不能验证答复内容；它只能要求计划显式记录状态并阻止越界执行。
+### 安装、更新与卸载
 
-## 卸载或停用
+本仓库是一个本地 DSH 插件包。在 DSH 的插件管理中从该目录添加/加载；经过验证的开发方式是把这个目录链接到桌面 profile。插件无需构建，也没有需要安装的第三方依赖。当前用于验证的工作副本为 `@local/dsh-plan-tree` `0.1.0`，已在 DSH 桌面 profile 中启用并生效。
 
-在 DSH 的插件管理中停用/移除 `@local/dsh-plan-tree` 即可；移除后守卫与面板同时消失。若只是暂时不想看到右侧面板，关闭该侧栏页签即可，不影响工具与守卫。
+DSH 会缓存已经加载的主机端模块。修改主机端代码后，请在插件管理中先停用再启用 `@local/dsh-plan-tree`，或重启 DSH；如果界面没有变化，请刷新 DSH。插件使用了会话投影、`tools.guard`、右侧栏插槽等 DSH 扩展 API，升级 DSH 后应重新运行测试并确认真实界面。
 
-## 文件结构
+不想再用时，在 DSH 插件管理中停用或移除插件即可；面板与守卫会一起消失。只关闭侧栏页签仅隐藏面板，计划工具和守卫仍然生效。
 
-```
+### 项目结构
+
+```text
 dsh-plan-tree/
 ├─ index.js                 # 主机端：工具、系统提示、守卫、投影注册
-├─ client.js                # 浏览器端：样式、中文/英文 UI、侧边栏页签、自动打开
-├─ cordis.patch.yml         # 捆绑包补丁：把 plan-tree 行插入 profile
+├─ client.js                # 浏览器端：样式、中英文界面、侧栏页签、自动打开
+├─ cordis.patch.yml         # 捆绑包补丁：插入 plan-tree 行
 ├─ lib/
 │  ├─ plan.js               # 计划 schema、审批状态、校验与策略文本
-│  ├─ activity.js           # 从工具参数提炼一行摘要
-│  ├─ projection.js         # 会话日志 → 计划树/审批态/耗时/实时活动视图
+│  ├─ activity.js           # 把工具参数提炼成一行摘要
+│  ├─ projection.js         # 会话事件 → 计划/审批/耗时/实时活动视图
 │  ├─ timing.js             # 纯函数计时、超时判定与缺原因提醒
-│  └─ guard.js              # 先展示并确认、获批范围内放行、受阻授权闸门
-├─ locale/                  # 插件管理页展示用本地化元数据
+│  └─ guard.js              # 先计划、已确认范围、受阻授权闸门
+├─ locale/                  # 插件管理页本地化元数据
 ├─ scripts/verify-session.mjs
 ├─ test/                    # 58 个 node:test 用例
 └─ docs/DESIGN.md           # 架构、状态机、契约与权衡
 ```
+
+[返回顶部](#dsh-plan-tree)

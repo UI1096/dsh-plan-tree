@@ -1458,6 +1458,13 @@ window.__ModuleLoader__.load({
       return counts
     }
 
+    // The layout stores the title captured when a tab opens. This seat renders
+    // the title through locale instead, so an already-open tab follows a live
+    // language switch just like the rest of the panel.
+    function PlanTitle({ t }) {
+      return t('title')
+    }
+
     function PlanPanel({ useProjection, t }) {
       const view = useProjection(PROJECTION_KEY)
       const loaded = view !== undefined && view !== null && typeof view === 'object'
@@ -1618,6 +1625,12 @@ window.__ModuleLoader__.load({
         key: TAB_ID,
         locale: NS,
       }, PlanPanel))
+
+      ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: TAB_ID,
+        locale: NS,
+      }, PlanTitle))
 
       // Auto-open once per new task turn. The baseline is captured when a
       // session becomes mounted, so switching to a session with an old plan

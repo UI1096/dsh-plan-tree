@@ -270,7 +270,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - 安装后的详情版实测（2026-12-19 早前）：带 `detail`、`tools`、`substeps` 的真实 `plan_tree` 在重载后保存成功；在真实窗口展开步骤，看到「做什么」「需要调用」「详细步骤」与子步骤工具/说明。`scripts/verify-session.mjs` 列出历史失败但只把最后一次调用失败视为验证失败，并打印投影审批态。
 - **上一次确认流程改版实测（历史）**：代码与旧测试调整后当时 41/41 通过；停用再启用 `include:plan-tree` 后实时会话已出现“先展示、确认一次后直接执行、重大偏离或缺前置条件才停”的提示与守卫；真实提交获批 4 步计划成功，窗口显示「已确认范围」，只有「任务计划」页签。该次验收截图保留在 [`plan-tree-expanded.png`](plan-tree-expanded.png)。
 - **本次计时版真实运行实测**：58/58 自动化通过；重载 `include:plan-tree` 后先因受限 schema 的 `minimum/maximum` 关键字激活失败，代码改为类型声明加 `normalizePlan` 运行时校验并回归后重新启用成功。向当前真实会话写入带 5 步、每步预估与说明的获批计划成功（4 步完成、最后一步进行中）。只读重放 `scripts/verify-session.mjs` 确认最新投影为 `approval=approved`、`4/4` 节点有说明与工具、耗时数据与超时原因存在。实际 DSH 窗口截图中第一步显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及实际原因，进行中步骤由 21 秒跳到 23 秒，证明前端在无新事件时仍每秒刷新；徽标「已确认范围」、进度 80% 正常。
-- **计时版真实界面截图**：[`plan-tree-timing.png`](plan-tree-timing.png) 是从 DSH 桌面窗口裁剪的右侧栏实际画面（369×978），包含预估、实际耗时、超时时长与原因、实时增长的进行中步骤及审批徽标。前一张 [`plan-tree-expanded.png`](plan-tree-expanded.png) 保留用于核对说明、所需工具与子步骤详情。
+- **双语真实界面截图**：README 的英文段使用 [`plan-tree-timing.en.png`](plan-tree-timing.en.png) 与 [`plan-tree-expanded.en.png`](plan-tree-expanded.en.png)，中文段使用 [`plan-tree-timing.zh.png`](plan-tree-timing.zh.png) 与 [`plan-tree-expanded.zh.png`](plan-tree-expanded.zh.png)。它们都是从真实 DSH 桌面窗口裁剪的右侧栏画面（369×978）。
+- 英文计时图在把 DSH 语言设为 English 后拍摄，包含英文界面的预估、实际耗时、超时时长与原因、实时增长的进行中步骤及确认徽标；英文详情图展开了步骤，包含 `What this step does`、`Tools needed` 与 `Detailed steps`。中文计时图与旧版中文详情图保留原画面，旧文件名 `plan-tree-timing.png`、`plan-tree-expanded.png` 继续作为兼容副本存在。为支持实时切换语言，客户端额外注册了 `sidebar.right.pane.tab.title` 插槽，让已打开的「任务计划 / Task plan」页签标题也跟随 locale。
 - **没有在真实会话中故意演示拒绝路径**：没有在用户正在使用的任务里人为留一个 `pending` 或 `blocked` 计划来演示卡住，以免中断当前工作；确定性拒绝/放行逻辑由真实插件入口的 `guard.test.mjs` 与 `host.test.mjs` 覆盖。真实运行只验证了提示已注入与获批路径能继续。
 
 ## 9. 已知取舍与后续可扩展点
