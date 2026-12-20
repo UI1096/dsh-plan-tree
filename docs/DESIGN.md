@@ -11,7 +11,7 @@
 plan_tree（phase: pending → 用户确认 → phase: approved）
    │ 成功的 tool/result
    ▼
-session 事件日志 ──► sessionProjections(plan_tree) ──► wire view (version 3)
+session 事件日志 ──► sessionProjections(plan_tree) ──► wire view (version 4)
    tool/call、tool/result                               │
    turn/start、turn/end                                ▼
                                              右侧栏 <PlanPanel/>
@@ -75,6 +75,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
   calls: [],               // 尚未收到结果的活动调用 { callId, name, target, startedAt }
   timers: [],              // 每个节点的累计计时记录（见 timing.js）
   observedAt: null,        // 最近有意义事件的 time，供视图计算实时用时
+  guardRejections: 0,      // 当前连续同类守卫拒绝次数
+  lastGuardRejection: null // 最近一次拒绝的 kind（no-plan / approval / blocked）
 }
 ```
 
@@ -82,10 +84,10 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 | 事件 | 行为 |
 | --- | --- |
-| `turn/start` | 重置为新一轮：清空旧计划、待定计划、活动调用和旧计时；`turnActive=true`，记录起始时间 |
-| `turn/end` | 停止活动调用并清空候选；冻结仍在 `in_progress` 的计时（`settleTimings`）；**保留最后一份 plan**，供界面显示“已暂停/已完成”及历史进度 |
+| `turn/start` | 重置为新一轮：清空旧计划、待定计划、活动调用和旧计时，连续拒绝计数归零；`turnActive=true`，记录起始时间 |
+| `turn/end` | 停止活动调用并清空候选；冻结仍在 `in_progress` 的计时（`settleTimings`）；连续拒绝计数归零；**保留最后一份 plan**，供界面显示“已暂停/已完成”及历史进度 |
 | `tool/call` | 解析 JSON 参数字符串，生成活动调用（名称 + 一行目标摘要）；若是 `plan_tree`，额外校验并放入 `pendingPlans`（无效输入不放入） |
-| `tool/result` | 根据 `message.toolCallId` 清除对应活动调用与候选；仅当候选存在且 `message.isError !== true` 时，先用 `snapshotTimings` 结算旧计时并对新节点快照计时，再用该候选替换当前计划（包括 `approval`），生成 `id: "plan:<callId>"` |
+| `tool/result` | 根据 `message.toolCallId` 清除对应活动调用与候选；仅当候选存在且 `message.isError !== true` 时，先用 `snapshotTimings` 结算旧计时并对新节点快照计时，再用该候选替换当前计划（包括 `approval`），生成 `id: "plan:<callId>"`，并重置连续拒绝计数。对匹配 `planGuardCircuitReason` 的拒绝结果（`isError === true`）累加 `guardRejections` 并记录 `lastGuardRejection` 的 kind；普通工具错误、允许的 `compress`/`skill`/只读工具结果不累加也不重置。`ask_user_question` 的 `tool/result` 视为恢复沟通，重置 streak。 |
 
 边界行为：
 
@@ -112,7 +114,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
   active: { callId, name, target, startedAt } | null,
   timings: [{ id, estimateMs, actualMs, active, overdue, overdueMs, overdueReason, startedAt, endedAt, observedAt }],
   observedAt,                           // 未变化事件重放保持同值，客户端每秒加 live delta
-  updatedAt
+  updatedAt,
+  guard: { consecutiveRejections: 0, tripped: false, lastKind: null }
 }
 ```
 
@@ -130,7 +133,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 百分比 = `round(completed / total * 100)`，只按节点数计算，与层级无关。审批态和受阻态独立于 `status`，避免把“等待确认/被阻塞但回合仍活跃”误显示为正在执行。
 
-投影注册定义使用 `stateVersion: 2`、`viewSchema` 的 `version` 为 3，`wire.view = planView`，`wire.summary = false`。注册返回的句柄提供 `stateOf(session)`，供守卫和工具读取内部状态。
+投影注册定义使用 `stateVersion: 3`、`viewSchema` 的 `version` 为 4，`wire.view = planView`，`wire.summary = false`。注册返回的句柄提供 `stateOf(session)`，供守卫和工具读取内部状态。`guard.tripped` 在连续拒绝达到 `GUARD_REJECTION_THRESHOLD = 3` 时为真；无计划空态同样带该字段。
 
 ## 3. “先展示、确认一次、范围内放行、偏离再确认”守卫
 
@@ -150,7 +153,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 3. **受阻/重大偏离门（才需要再确认）**：当前计划只要含有任何 `blocked` 节点，工作工具立即再次被一律拒绝，不论计划是否 `approved`、是否有进行中步骤、是否是旧格式在途计划：
 
-   > At least one step in the current plan is blocked. Stop before deviating or improvising. Keep the blocked step in plan_tree with a short note saying what is missing or what has changed, and explain the situation and concrete options to the user. Only plan_tree and ask_user_question are allowed until the user responds. After the user supplies what is missing or authorizes a changed approach, submit the revised unblocked plan with approval:"approved", then retry this work call.
+   > At least one step in the current plan is blocked. Stop before deviating or improvising. Keep the blocked step in plan_tree with a short note saying what is missing or what has changed, and explain the situation and concrete options to the user. Only plan_tree, ask_user_question, and session context tools (compress, decompress, search_context, acp_status, todo_write) are allowed until the user responds. After the user supplies what is missing or authorizes a changed approach, submit the revised unblocked plan with approval:"approved", then retry this work call.
 
 **何时算重大偏离（软契约，由模型按提示词判断）**：改变目标/交付物/范围/成本/风险/数据去向；更换主要方案、技术或新增外部权限/账户；缺少阻碍已确认路线的编译器、运行时、依赖、凭据、必要文件或其他前置条件。小的同类选择（比如已有多个编译器时选一个可用且合适的、常规 flags、读别的项目文件、修 typo、瞬时失败重试）不触发再次确认。模型若发现自己想“先换个方法试试/装个东西”，那已是重大偏离，必须停。
 
@@ -162,6 +165,8 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 - `name === 'plan_tree'` → 放行（用于展示提案、记录受阻、写入用户确认后的无受阻修订）；
 - `name` 在 `COMMUNICATION_TOOLS`（目前为 `ask_user_question`）→ 放行（用于澄清、确认或请求替代授权，本身不执行外部工作）；
+- `name` 在 `CONTEXT_TOOLS`（`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`、`todo_write`）→ 放行（只维护会话上下文、读取被折叠的图片或读取缓存统计，不读写用户的目标系统）；这项豁免独立于计划状态，避免上下文已满的模型在无计划、待确认或受阻时反复重试 `compress` 而被永久困住。
+- `name` 在 `DISCOVERY_TOOLS`（`skill`、`load_workspace_dependencies`、`cordis_inspect`、`list_agents`、`wait_agent`、`list_subagent_models`、`job_list`、`job_output`、`schedule_list`、`schedule_view`、`get_goal`）→ 放行（只加载说明或读取元数据/只读状态）。`read`、`glob`、`grep`、`read_image` 等目标读取不是 discovery，`job_kill`、schedule 修改、goal 修改和 subagent 启动也不是，都继续受闸门约束。
 - 子代理（`header.origin === 'subagent'` 或 `delegationDepth > 0`）→ 放行；
 - 没有有效状态、非活跃回合或回合号缺失 → 放行；
 - 计算 `grandfathered = turnStartedAt < activatedAt`（仅插件安装/重载时已在途的回合）；
@@ -169,8 +174,10 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
   - 有 `blocked` 节点 → 拒绝，`PLAN_BLOCKED_REASON`（优先于审批检查）；
   - `plan.approval === 'approved'` → 放行；
   - 旧计划 `plan.approval === undefined` 且 `grandfathered` → 放行（只兼容未升级时已在进行的会话）；
-  - 其他（显式 `pending`、或热重载后新的待确认方案、或缺少审批的旧格式但非在途）→ 拒绝，`PLAN_APPROVAL_REASON`；
+- 其他（显式 `pending`、或热重载后新的待确认方案、或缺少审批的旧格式但非在途）→ 拒绝，`PLAN_APPROVAL_REASON`；
 - 本轮还没有成功计划：`grandfathered` → 放行，否则拒绝 `PLAN_GUARD_REASON`。
+
+拒绝使用三种 kind：`no-plan`、`approval`、`blocked`。`deny(kind, reason, state)` 统计该 kind 的连续普通/升级拒绝次数；第 3 次及以后返回 `planGuardCircuitReason(kind)`，明确告知模型停止重试并调用 `ask_user_question` 或直接回复。被拒绝的工作调用不会改变计划；允许的上下文/发现工具调用不算工作、不累加也不重置计数，只有 `plan_tree` 结果、`ask_user_question` 完成、用户消息或新回合才会重置。客户端在 `guard.tripped` 时渲染 `role="alert"` 横幅，文案说明计划状态未改变、请用户直接回复或选择方案。此机制是提示词/拒绝文案与可见告警，不是宿主强制中止模型循环。
 
 其他边界：
 
@@ -261,18 +268,18 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 - `test/plan.test.mjs`：规范化、去空白、限制边界、重复 id、缺失父、环、未知字段、输出计数、`approval` 默认值/允许值/非法值拒绝、步骤详情与子步骤、`estimateMinutes` 的正数/范围/小数位/类型校验与 schema 关键字、`overdueReason` 清理/长度/类型校验、旧计划省略耗时的兼容、策略明文要求。
 - `test/activity.test.mjs`：各工具类型目标摘要、长文本截断、畸形参数不抛错。
-- `test/projection.test.mjs`：definition 契约（`stateVersion:2`、视图 `version:3`）、成功结果才替换计划、失败候选不发布、`approval` 随成功结果更新且旧日志缺字段兼容、生命周期状态、中断后 stopped、视图缓存；计时跨提交累计/保留原因、暂停后不因墙钟流逝增长、完成后冻结、`pending` 不产生虚假活跃时间、`turn/end` 冻结并能恢复重放。
+- `test/projection.test.mjs`：definition 契约（`stateVersion:3`、视图 `version:4`）、成功结果才替换计划、失败候选不发布、`approval` 随成功结果更新且旧日志缺字段兼容、生命周期状态、中断后 stopped、视图缓存；计时跨提交累计/保留原因、暂停后不因墙钟流逝增长、完成后冻结、`pending` 不产生虚假活跃时间、`turn/end` 冻结并能恢复重放；真实守卫拒绝（含升级文案）累加连续计数、普通工具错误与允许的上下文/发现工具不误计也不重置、有效 `plan_tree`/`ask_user_question`/用户消息/回合边界会重置。
 - `test/timing.test.mjs`：纯计时快照、累计与恢复（暂停/完成/待开始不虚增）、`buildTimingView` 超时/未超时/缺预估/无记录/原因保留、`overdueReview` 只提醒无原因且仍存在的节点、回合结束冻结幂等、旧节点与异常计时记录容错。
-- `test/guard.test.mjs`：无计划拒绝；新 `pending` 方案仍然拒绝工作工具；用户确认后以同方案写入 `approved` 放行 `read`/`pwsh`/`apply_patch`/`web_search`/`cua_run_code`；获批后常规进度更新无需确认；改回 `pending` 再关门；已批准方案出现 `blocked` 优先拒绝；用户补充或选择替代后无受阻 `approved` 才恢复；下一回合再需先提案确认；旧版缺审批字段仅在在途回合兼容；子代理、沟通工具、无状态 fail-open；不包含已移除 `progress_*`。
-- `test/host.test.mjs`：注册四项、工具执行/错误/渲染、system prompt（含先展示、确认一次、范围内直接做、重大偏离/缺前置条件再确认契约）、耗时/超时说明注入与 `Time check` 只软提醒不改变审批或状态、guard 接线（安装入口拒绝、保存 pending 后仍拒绝、通讯放行、approved 后才放行、阻断保护）、权限拒绝路径。
-- `test/client.test.mjs`：使用伪浏览器环境加载真实 `client.js`，验证模块注册、依赖注入、样式清理、locale、tab 与 slot、自动打开规则和清理；原生 `details/summary` 展开后的详情、工具并集、带序号子步骤、中英文文案、旧计划空详情回退、完成卡片正确数字；pending 时显示待确认且不显示运行中、approved 时显示已确认范围、blocked 时显示警示不显示正在推进；每秒计时状态、已用/预计/实际/超时徽标与原因、原因缺失回退、旧数据无耗时不显示。
-- Windows 上早期受限沙箱中 `node --test` 默认的隔离子进程曾被拦为 `spawn EPERM`，所以文档命令保留 `--test-isolation=none`（全部为纯函数/伪对象测试）。本次计时版最终回归使用 DSH 自带 Node：`& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test --test-isolation=none "test/*.test.mjs"`，**58/58 通过**（新增计时纯函数、审批/投影/工具回传/客户端用例；首次真实重载发现 DSH JSON Schema 子集不接受 `minimum`/`maximum`，已改为运行时强校验并加入回归断言）。
+- `test/guard.test.mjs`：无计划拒绝；新 `pending` 方案仍然拒绝工作工具；上下文工具（`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`、`todo_write`）与发现工具（`skill`、`load_workspace_dependencies`、`cordis_inspect`、`list_agents`、`wait_agent`、`list_subagent_models`、`job_list`、`job_output`、`schedule_list`、`schedule_view`、`get_goal`）在无计划、待确认、受阻三种状态下全部放行且不解除工作闸门；`read`/`read_image`/`glob`/`grep`/`pwsh`/写入/网络/子代理/任务变更等目标工作仍被拒绝；用户确认后以同方案写入 `approved` 放行范围内工作工具；改回 `pending` 再关门；已批准方案出现 `blocked` 优先拒绝；用户补充或选择替代后无受阻 `approved` 才恢复；下一回合再需先提案确认；前两次拒绝给出普通指引、第三次升级为熔断提示且不授权；允许的上下文工具成功不冷却计数，`ask_user_question`/成功 `plan_tree`/用户消息/回合边界才重置；旧版缺审批字段仅在在途回合兼容；子代理、沟通工具、无状态 fail-open；不包含已移除 `progress_*`。
+- `test/host.test.mjs`：注册四项、工具执行/错误/渲染、system prompt（含先展示、确认一次、范围内直接做、重大偏离/缺前置条件再确认契约、上下文与发现工具始终可用且不得重试被拒工作调用）、耗时/超时说明注入与 `Time check` 只软提醒不改变审批或状态、真实工具输出中的守卫提示、guard 接线（安装入口拒绝、保存 pending 后仍拒绝、通讯与 `compress` 放行、approved 后才放行、阻断保护）、权限拒绝路径。
+- `test/client.test.mjs`：使用伪浏览器环境加载真实 `client.js`，验证模块注册、依赖注入、样式清理、locale、tab 与 slot、自动打开规则和清理；原生 `details/summary` 展开后的详情、工具并集、带序号子步骤、中英文文案、旧计划空详情回退、完成卡片正确数字；pending 时显示待确认且不显示运行中、approved 时显示已确认范围、blocked 时显示警示不显示正在推进；每秒计时状态、已用/预计/实际/超时徽标与原因、原因缺失回退、旧数据无耗时不显示；连续拒绝达到阈值时显示可操作的熔断告警（有计划与无计划两种空态），同时保持待确认语义、不伪装成已批准或进行中。
+- Windows 上早期受限沙箱中 `node --test` 默认的隔离子进程曾被拦为 `spawn EPERM`，所以文档命令保留 `--test-isolation=none`（全部为纯函数/伪对象测试）。守卫加固后的最终回归使用 DSH 自带 Node `v24.22.3`：`& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test --test-isolation=none "test/*.test.mjs"`，**65/65 通过**。耗时版此前的回归为 58/58；首次真实重载发现 DSH JSON Schema 子集不接受 `minimum`/`maximum`，已改为运行时强校验并加入回归断言。
 - 安装后的详情版实测（2026-12-19 早前）：带 `detail`、`tools`、`substeps` 的真实 `plan_tree` 在重载后保存成功；在真实窗口展开步骤，看到「做什么」「需要调用」「详细步骤」与子步骤工具/说明。`scripts/verify-session.mjs` 列出历史失败但只把最后一次调用失败视为验证失败，并打印投影审批态。
 - **上一次确认流程改版实测（历史）**：代码与旧测试调整后当时 41/41 通过；停用再启用 `include:plan-tree` 后实时会话已出现“先展示、确认一次后直接执行、重大偏离或缺前置条件才停”的提示与守卫；真实提交获批 4 步计划成功，窗口显示「已确认范围」，只有「任务计划」页签。该次验收截图保留在 [`plan-tree-expanded.png`](plan-tree-expanded.png)。
 - **本次计时版真实运行实测**：58/58 自动化通过；重载 `include:plan-tree` 后先因受限 schema 的 `minimum/maximum` 关键字激活失败，代码改为类型声明加 `normalizePlan` 运行时校验并回归后重新启用成功。向当前真实会话写入带 5 步、每步预估与说明的获批计划成功（4 步完成、最后一步进行中）。只读重放 `scripts/verify-session.mjs` 确认最新投影为 `approval=approved`、`4/4` 节点有说明与工具、耗时数据与超时原因存在。实际 DSH 窗口截图中第一步显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及实际原因，进行中步骤由 21 秒跳到 23 秒，证明前端在无新事件时仍每秒刷新；徽标「已确认范围」、进度 80% 正常。
 - **双语真实界面截图**：README 的英文段使用 [`plan-tree-timing.en.png`](plan-tree-timing.en.png) 与 [`plan-tree-expanded.en.png`](plan-tree-expanded.en.png)，中文段使用 [`plan-tree-timing.zh.png`](plan-tree-timing.zh.png) 与 [`plan-tree-expanded.zh.png`](plan-tree-expanded.zh.png)。它们都是从真实 DSH 桌面窗口裁剪的右侧栏画面（369×978）。
 - 英文计时图在把 DSH 语言设为 English 后拍摄，包含英文界面的预估、实际耗时、超时时长与原因、实时增长的进行中步骤及确认徽标；英文详情图展开了步骤，包含 `What this step does`、`Tools needed` 与 `Detailed steps`。中文计时图与旧版中文详情图保留原画面，旧文件名 `plan-tree-timing.png`、`plan-tree-expanded.png` 继续作为兼容副本存在。为支持实时切换语言，客户端额外注册了 `sidebar.right.pane.tab.title` 插槽，让已打开的「任务计划 / Task plan」页签标题也跟随 locale。
-- **没有在真实会话中故意演示拒绝路径**：没有在用户正在使用的任务里人为留一个 `pending` 或 `blocked` 计划来演示卡住，以免中断当前工作；确定性拒绝/放行逻辑由真实插件入口的 `guard.test.mjs` 与 `host.test.mjs` 覆盖。真实运行只验证了提示已注入与获批路径能继续。
+- **守卫加固版只读重放验证（2026-12-20）**：用真实的 `session.v4.jsonl.zstd`（只读解压、不写回）重放 `7d6090d3` 的 8,863 条事件与 `fe6f7a1e` 的 9,274 条事件，得到视图 `version:4`。日志中 2+1 与 54+64 次真实守卫拒绝被分类，25+27 次普通工具错误被忽略；`7d6090d3` 只有 3 段长度为 1 的拒绝，均未触发熔断；`fe6f7a1e` 的 14 段拒绝中 7 段达到阈值（最长 37 次），分别由 `turn/end`（5 段）与 `user/message`（2 段）冷却。两份日志最终计数都回到 0，审批状态没有被重放器修改。本轮未重新操作真实桌面窗口截图：熔断告警的 DOM、中英文文案与状态样式由 `client.test.mjs` 的伪浏览器渲染覆盖，确定性拒绝/放行与计数由 `guard.test.mjs`、`projection.test.mjs`、`host.test.mjs` 覆盖。
 
 ## 9. 已知取舍与后续可扩展点
 

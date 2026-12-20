@@ -58,7 +58,7 @@ In short: **confirm the approach once, then work comfortably inside it; come bac
 1. **Stop before taking the deviating action.** DSH does not silently switch the core approach or install a missing environment on its own.
 2. **State what is wrong.** It calls `plan_tree` with overall `approval:"pending"` and marks the affected step `blocked`, using `note` to explain the missing prerequisite or material change. It may propose alternative steps, but must not hide the blocker, mark it complete, or claim approval to get around the gate.
 3. **Present options and wait.** DSH explains the situation, impact, and concrete choices — with `ask_user_question` or directly in its reply — and waits for your explicit answer. Silence, your original request, or DSH's own recommendation does not count as fresh confirmation.
-4. **The guard pauses work tools.** While the current plan contains any `blocked` step, work tools such as `read`, `pwsh`, `apply_patch`, `web_search`, and `cua_run_code` are refused. Only `plan_tree` and `ask_user_question` are allowed.
+4. **The guard pauses work tools.** While the current plan contains any `blocked` step, work tools such as `read`, `pwsh`, `apply_patch`, `web_search`, and `cua_run_code` are refused. `plan_tree`, `ask_user_question`, session context tools (`compress`, `decompress`, `search_context`, `acp_status`, `acp_cache`, `acp_read_original_image`, `todo_write`), `skill`, and read-only discovery/metadata tools remain available. Context and discovery tools never access your target systems or clear the gate, and using one never grants approval.
 5. **Proceed only after your decision.** If you supply the missing resource or explicitly choose an alternative, DSH submits an unblocked revised plan with `approval:"approved"`, and the guard reopens. If you decline, it should offer another feasible option or stop.
 
 ### For the model: the `plan_tree` tool
@@ -128,8 +128,10 @@ The guard checks the plan's `approval` and `blocked` state. After approval, prog
 | A new top-level task calls a work tool before creating a plan | Refused; the model is told to present its intended approach with `plan_tree` and get confirmation. |
 | A plan is saved with `approval:"pending"` and a work tool is called | Refused; DSH must ask you and save the same plan with `approval:"approved"` after you explicitly agree. |
 | `ask_user_question` is called before planning, while awaiting confirmation, or while blocked | Allowed — it is communication for clarification or confirmation, not execution. |
+| Session context tools (`compress`, `decompress`, `search_context`, `acp_status`, `acp_cache`, `acp_read_original_image`, `todo_write`), `skill`, or read-only discovery/metadata tools are called before planning, while pending, or while blocked | Allowed — these only maintain session context, load instructions, or inspect metadata/status. Blocking them could trap a context-full model in a failed-tool retry loop before it reaches the confirmation question. Work tools stay refused, and none of these calls opens the gate. |
 | An approved plan has no blocked steps | Work tools run normally, including existing compilers/runtimes, ordinary flags, tests, and retries. |
-| A blocked step is added, or the plan becomes a pending revision | The work gate closes again. With any blocked step, only `plan_tree` and `ask_user_question` are allowed. |
+| A blocked step is added, or the plan becomes a pending revision | The work gate closes again. With any blocked step, `plan_tree`, `ask_user_question`, the context tools above, `skill`, and read-only discovery/metadata tools are allowed; target reads and work tools stay refused. |
+| A closed gate refuses the same kind of work call three times in a row | The guard escalates its refusal with a circuit-breaker message and the sidebar shows an alert saying the plan state has not changed and the model should stop retrying. The gate does not open, and an allowed context call or the user's reply alone does not approve the plan; only a valid approved plan does. |
 | `plan_tree` is called while waiting | Allowed, so DSH can record the blocker, submit a revision, or commit a user-confirmed unblocked plan. Work tools reopen only after a valid `approved` plan with no blockers. |
 | Pure chat or greetings | No plan is invented; the guard acts only when a tool is about to execute. |
 | Delegated sub-agent task | The top-level planning prompt and guard are bypassed. |
@@ -138,11 +140,11 @@ The guard checks the plan's `approval` and `blocked` state. After approval, prog
 | A new turn starts | The previous turn's plan is cleared. A new confirmed plan is required; a new pending proposal opens the sidebar automatically. |
 | Switching to a historical conversation | Its saved plan is shown, but the right sidebar is not taken over. |
 
-If the projection is temporarily unavailable, the guard fails open so DSH remains usable. A closed sidebar tab hides the panel only; it does not disable the tool or guard.
+If the projection is temporarily unavailable, the guard fails open so DSH remains usable. A closed sidebar tab hides the panel only; it does not disable the tool or guard. The circuit breaker is a refusal message plus a visible sidebar warning; it is not a host-enforced cancellation of the model turn.
 
 ### Validation and tests
 
-The suite contains 58 `node:test` cases covering plan validation and limits, estimates and overdue reasons, timing start/pause/resume/freeze across turns, projection snapshots, informational-only overdue reminders, default/validation of approval fields, step details and sub-steps, activity summaries, the projection state machine, the pre-confirmation and blocked gates, approved-scope execution and re-confirmation of revisions, host registration, client registration and auto-open, native expandable details, timing UI, English/Chinese UI copy, legacy fallback, and completion-card counts.
+The suite contains 65 `node:test` cases covering plan validation and limits, estimates and overdue reasons, timing start/pause/resume/freeze across turns, projection snapshots, informational-only overdue reminders, default/validation of approval fields, step details and sub-steps, activity summaries, the projection state machine, the pre-confirmation and blocked gates, context/discovery exemptions in every plan state, consecutive-denial accounting and the circuit-breaker escalation, approved-scope execution and re-confirmation of revisions, host registration, client registration and auto-open, native expandable details, timing UI, English/Chinese UI copy, legacy fallback, and completion-card counts.
 
 Run the tests from the repository root:
 
@@ -154,11 +156,12 @@ $node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\nod
 
 If Node is already on PATH: `npm test`.
 
-Verified on **2026-12-20** with the timing release:
+Verified on **2026-12-20** with the guard-hardening working tree (including the timing release):
 
-- **Automated:** `58/58` passed. The host accepts the timing schema after reload; DSH validates tool schemas against a subset that does not support `minimum`/`maximum`, so the range is enforced at runtime by `normalizePlan` and covered by tests.
-- **Real reload and plan write:** After disabling and re-enabling the host plugin, DSH accepted a real five-step plan containing `estimateMinutes`, `approval:"approved"`, and step details.
-- **Real window:** The sidebar showed `Est. 10m`, `Elapsed 11m 48s`, and `1m 49s over` together with the actual overdue reason. The next active step advanced from `21s` to `23s` while being observed, proving that live timing updates between tool events. Status, details, and progress remained functional. See the English [timing screenshot](docs/plan-tree-timing.en.png) and [expanded details screenshot](docs/plan-tree-expanded.en.png), both cropped from the real DSH window.
+- **Automated:** `65/65` passed on Node `v24.22.3`. The context/discovery exemptions are covered across no-plan, pending, and blocked states; repeated denials, breaker warnings, timing behavior, and legacy fallback all pass. DSH validates tool schemas against a subset that does not support `minimum`/`maximum`, so the range is enforced at runtime by `normalizePlan` and covered by tests.
+- **Read-only real-session replay:** Replaying two saved DSH session logs through the updated projection recognized 121 genuine guard denials and ignored 52 ordinary tool errors. In the first log (`7d6090d3`), the three denials were isolated, so the breaker did not open. In the second (`fe6f7a1e`), 54 no-plan and 64 approval denials formed 14 streaks; seven reached the threshold and cooled when the turn ended (five) or a new user message arrived (two). Neither replay changed a plan's approval state or modified a session log.
+- **Real reload and plan write (timing release):** After disabling and re-enabling the host plugin, DSH accepted a real five-step plan containing `estimateMinutes`, `approval:"approved"`, and step details.
+- **Real window (timing release):** The sidebar showed `Est. 10m`, `Elapsed 11m 48s`, and `1m 49s over` together with the actual overdue reason. The next active step advanced from `21s` to `23s` while being observed, proving that live timing updates between tool events. Status, details, and progress remained functional. See the English [timing screenshot](docs/plan-tree-timing.en.png) and [expanded details screenshot](docs/plan-tree-expanded.en.png), both cropped from the real DSH window.
 
 Earlier verification on **2026-12-19** established the plan-first confirmation flow: live hot-reload injected the new prompt, a real confirmed four-step plan was accepted, and the window showed only this plugin's **Task plan** tab. Deliberate rejection paths (pending or blocked plans left in the active conversation) are exercised by the unit and host tests rather than by halting the user's real task. Consent itself is interpreted from the user's reply by the model; the guard enforces the recorded state and cannot authenticate whether the reply truly occurred.
 
@@ -249,7 +252,7 @@ dsh-plan-tree/
 1. **停在偏离动作之前。** DSH 不会悄悄更换核心方案，也不会擅自安装缺失的环境。
 2. **写清楚问题。** 它会调用 `plan_tree`，把整体状态设为 `approval:"pending"`，把受影响的步骤设为 `blocked`，并在 `note` 中写明缺少的条件或重大变化。它可以提出替代步骤，但不得隐瞒或淡化阻塞原因，也不得把步骤改成已完成或伪称已获批准来绕过闸门。
 3. **给出选择并等待。** DSH 会说明现状、影响和具体选项（可以通过 `ask_user_question` 或直接在回复中提问），然后等待你的明确答复。沉默、你最初的需求或 DSH 自己的推荐都不算新的确认。
-4. **等待期间由守卫暂停工作工具。** 当前计划只要包含任一 `blocked` 步骤，`read`、`pwsh`、`apply_patch`、`web_search`、`cua_run_code` 等工作工具都会被拒绝，只允许 `plan_tree` 和 `ask_user_question`。
+4. **等待期间由守卫暂停工作工具。** 当前计划只要包含任一 `blocked` 步骤，`read`、`pwsh`、`apply_patch`、`web_search`、`cua_run_code` 等工作工具都会被拒绝；`plan_tree`、`ask_user_question`、会话上下文工具（`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`、`todo_write`）、`skill` 以及只读的发现/元数据工具仍然可用。这些工具不会访问目标系统或打开闸门，使用它们也不会授予批准。
 5. **得到你的明确决定后再继续。** 如果你补充了缺失资源，或明确选择了替代办法，DSH 会提交无受阻的修订计划并将 `approval` 设为 `"approved"`，守卫随后重新放行。如果你拒绝，它应另提可行选项或停止。
 
 ### 给模型：`plan_tree` 工具
@@ -319,8 +322,10 @@ dsh-plan-tree/
 | 新顶层任务还没有计划就调用工作工具 | 被拒绝，并提示先用 `plan_tree` 展示打算怎么执行、向用户确认。 |
 | 已保存计划但 `approval:"pending"` 时调用工作工具 | 被拒绝；必须询问用户，并在用户明确同意后以同一方案写入 `approval:"approved"`。 |
 | 尚未规划、待确认或受阻时调用 `ask_user_question` | 放行；它是澄清或确认用的沟通工具，不是执行工具。 |
+| 尚未规划、待确认或受阻时调用会话上下文工具（`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`、`todo_write`）、`skill` 或只读的发现/元数据工具 | 放行；它们只维护会话上下文、加载说明或查看元数据/状态。拦截这些工具会让上下文已满的模型卡在“工具失败—重试”的思考循环里，根本走不到确认提问。目标文件读取和工作工具仍被拒绝，这些调用也不会打开闸门。 |
 | 计划已获批且没有受阻步骤 | 工作工具正常运行，包括本机已有编译器/运行环境、常规参数、测试和重试。 |
-| 已获批准的计划新增受阻步骤，或变为待确认修订 | 工作闸门再次关闭。存在受阻步骤时只允许 `plan_tree` 与 `ask_user_question`。 |
+| 已获批准的计划新增受阻步骤，或变为待确认修订 | 工作闸门再次关闭。存在受阻步骤时允许 `plan_tree`、`ask_user_question`、上述上下文工具、`skill` 与只读的发现/元数据工具；目标读取和工作工具仍被拒绝。 |
+| 同一个关闭的闸门连续三次拒绝同类工作调用 | 守卫的拒绝文案升级为熔断提示，侧栏显示醒目警告：计划状态没有改变，模型应停止重试。闸门不会因此打开；常规上下文调用或用户回复本身也不算批准，只有有效获批的计划才会开闸。 |
 | 等待期间调用 `plan_tree` | 放行，用于记录阻塞、提交修订，或写入用户已确认的无受阻方案；之后仍须有有效、获批且无受阻的计划才恢复工作工具。 |
 | 纯聊天或打招呼 | 不凭空生成计划；守卫只在工具将要执行时生效。 |
 | 被委派的子代理任务 | 跳过顶层计划提示与守卫，不干扰委派工作。 |
@@ -329,11 +334,11 @@ dsh-plan-tree/
 | 新回合开始 | 清空上一回合的计划；新的工作需先确认新方案，新的待确认提案会自动打开侧栏。 |
 | 切换到历史会话 | 保留并展示该会话的计划，但不抢占右侧栏。 |
 
-如果投影暂时不可用，守卫会 fail-open，避免让整个 DSH 不可用。只关闭侧栏页签仅隐藏面板，不会停用计划工具或守卫。
+如果投影暂时不可用，守卫会 fail-open，避免让整个 DSH 不可用。只关闭侧栏页签仅隐藏面板，不会停用计划工具或守卫。熔断是拒绝文案升级加侧栏可见警告，不是宿主强制中止模型回合。
 
 ### 验证与测试
 
-测试套件包含 58 个 `node:test` 用例，覆盖计划校验与限制、耗时预估与超时原因、跨回合的计时开始/暂停/恢复/冻结、投影计时快照、超时只软提醒不设闸门、审批字段默认值与校验、步骤详情与子步骤、活动摘要、投影状态机、确认前门禁与受阻门禁、获批范围内执行及修订再确认、宿主注册、客户端注册与自动打开、原生可展开结构、计时界面、中英文界面文案、旧计划回退，以及完成卡片计数回归。
+测试套件包含 65 个 `node:test` 用例，覆盖计划校验与限制、耗时预估与超时原因、跨回合的计时开始/暂停/恢复/冻结、投影计时快照、超时只软提醒不设闸门、审批字段默认值与校验、步骤详情与子步骤、活动摘要、投影状态机、确认前门禁与受阻门禁、各计划状态下上下文与发现工具豁免、连续拒绝计数与熔断升级及客户端告警、获批范围内执行及修订再确认、宿主注册、客户端注册与自动打开、原生可展开结构、计时界面、中英文界面文案、旧计划回退，以及完成卡片计数回归。
 
 在仓库根目录运行测试：
 
@@ -345,11 +350,12 @@ $node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\nod
 
 如果 PATH 中已有 Node，也可直接运行 `npm test`。
 
-**2026-12-20 耗时版实测：**
+**2026-12-20 守卫加固版验证（含耗时版回归）：**
 
-- **自动化：** `58/58` 通过。DSH 对工具 schema 的支持是其子集，不接受 `minimum`/`maximum` 关键字，因此范围由 `normalizePlan` 在运行时强制校验并有测试覆盖；重载后宿主接受了耗时版 schema。
-- **真实重载与计划写入：** 先停用再启用主机端插件后，DSH 成功接受了包含 `estimateMinutes`、`approval:"approved"` 和步骤详情的真实五步计划。
-- **真实窗口验收：** 右侧栏实际显示「预计 10 分钟」「已用 11 分 48 秒」「超时 1 分 49 秒」及真实超时原因；下一步活动步骤在观察期间从 `21 秒` 增长到 `23 秒`，证明没有新工具事件时计时也在刷新。状态、详情和进度均保持正常。截图来自真实 DSH 窗口的中文界面：[耗时验收](docs/plan-tree-timing.zh.png)、[步骤详情验收](docs/plan-tree-expanded.zh.png)。
+- **自动化：** `65/65` 通过（Node `v24.22.3`）。上下文/发现工具豁免在无计划、待确认、受阻三种状态下都有测试覆盖；连续拒绝计数、熔断警告、计时行为与旧计划回退也全部通过。DSH 对工具 schema 的支持是其子集，不接受 `minimum`/`maximum` 关键字，因此范围由 `normalizePlan` 在运行时强制校验并有测试覆盖。
+- **真实日志只读重放：** 把两份已保存的 DSH 会话日志重放进更新后的投影，准确识别出 121 次真实守卫拒绝，并忽略 52 次普通工具错误。第一份日志（`7d6090d3`）的 3 次拒绝彼此隔离，未触发熔断；第二份（`fe6f7a1e`）的 54 次 no-plan 与 64 次 approval 拒绝形成 14 段连续拒绝，其中 7 段达到阈值，并分别在回合结束（5 次）或用户新消息（2 次）时冷却。两次重放都没有改变计划的审批状态，也没有修改会话日志。
+- **真实重载与计划写入（耗时版）：** 先停用再启用主机端插件后，DSH 成功接受了包含 `estimateMinutes`、`approval:"approved"` 和步骤详情的真实五步计划。
+- **真实窗口验收（耗时版）：** 右侧栏实际显示「预计 10 分钟」「已用 11 分 48 秒」「超时 1 分 49 秒」及真实超时原因；下一步活动步骤在观察期间从 `21 秒` 增长到 `23 秒`，证明没有新工具事件时计时也在刷新。状态、详情和进度均保持正常。截图来自真实 DSH 窗口的中文界面：[耗时验收](docs/plan-tree-timing.zh.png)、[步骤详情验收](docs/plan-tree-expanded.zh.png)。
 
 **2026-12-19 确认流程版实测：** 运行中热重载后新提示词已生效，真实提交并获批了四步计划；实际窗口只显示本插件的「任务计划」页签。没有在用户正在使用的对话里故意留下 `pending` 或 `blocked` 计划来演示拒绝路径，相关拒绝/放行逻辑由真实插件入口的单元与宿主测试覆盖。你是否确认由模型理解你的答复，守卫只能强制记录下来的状态，不能验证答复本身是否真实发生。
 

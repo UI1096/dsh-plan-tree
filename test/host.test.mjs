@@ -79,6 +79,7 @@ test('registered tool normalizes input, reports counts and renders a compact res
   assert.match(blocks[0].text, /^Plan saved \(pending confirmation\): Ship the plan \(1\/4 completed, 1 in progress, 1 pending, 1 blocked\)/)
   assert.match(blocks[0].text, /A step is blocked, so stop before deviating or improvising/)
   assert.match(blocks[0].text, /explain what is missing or has changed, and present concrete options/)
+  assert.match(blocks[0].text, /session context tools \(such as compress\) are allowed now/)
   assert.match(blocks[0].text, /revised unblocked plan with approval:"approved"/)
   assert.doesNotMatch(blocks[0].text, /Continue with the first unfinished step/)
 
@@ -90,6 +91,9 @@ test('registered tool normalizes input, reports counts and renders a compact res
   assert.match(normalBlocks[0].text, /waiting for the user's confirmation/)
   assert.match(normalBlocks[0].text, /Do not call work tools yet/)
   assert.match(normalBlocks[0].text, /ask the user to confirm/)
+  assert.match(normalBlocks[0].text, /ask_user_question now/)
+  assert.match(normalBlocks[0].text, /Session context tools such as compress remain available/)
+  assert.match(normalBlocks[0].text, /Never retry a refused work tool/)
   assert.match(normalBlocks[0].text, /approval:"approved"/)
   assert.doesNotMatch(normalBlocks[0].text, /Continue with the first unfinished step/)
 
@@ -121,6 +125,7 @@ test('installed guard blocks work before a plan and opens after a successful pla
   // Asking the user is communication, not work. Removed Progress Tree tools
   // have no special treatment.
   assert.equal(guard({ name: 'ask_user_question', agent: { session } }), undefined)
+  assert.equal(guard({ name: 'compress', agent: { session } }), undefined)
   assert.equal(guard({ name: 'progress_plan', agent: { session } }), denied)
   assert.equal(guard({ name: 'progress_update', agent: { session } }), denied)
   assert.equal(guard({ name: 'read', agent: { session } }), denied)
@@ -134,6 +139,7 @@ test('installed guard blocks work before a plan and opens after a successful pla
   assert.equal(guard({ name: 'read', agent: { session } }), PLAN_APPROVAL_REASON)
   assert.equal(guard({ name: 'pwsh', agent: { session } }), PLAN_APPROVAL_REASON)
   assert.equal(guard({ name: 'ask_user_question', agent: { session } }), undefined)
+  assert.equal(guard({ name: 'compress', agent: { session } }), undefined)
   assert.equal(guard({ name: PLAN_TOOL_NAME, agent: { session } }), undefined)
 
   // Only recording the user's confirmation opens work tools.
@@ -159,6 +165,7 @@ test('installed guard blocks work before a plan and opens after a successful pla
   assert.equal(guard({ name: 'read', agent: { session } }), PLAN_BLOCKED_REASON)
   assert.equal(guard({ name: 'pwsh', agent: { session } }), PLAN_BLOCKED_REASON)
   assert.equal(guard({ name: 'ask_user_question', agent: { session } }), undefined)
+  assert.equal(guard({ name: 'compress', agent: { session } }), undefined)
   assert.equal(guard({ name: PLAN_TOOL_NAME, agent: { session } }), undefined)
 
   const revised = planArgs({ title: 'Authorized alternative', approval: 'pending', nodes: [{ id: 'alt', title: 'Use the available toolchain', status: 'pending' }] })

@@ -8,7 +8,8 @@ import {
   createPlanState,
   planView,
 } from '../lib/projection.js'
-import { callEvent, event, planArgs, resultEvent } from './helpers.mjs'
+import { PLAN_APPROVAL_REASON, PLAN_BLOCKED_REASON, PLAN_GUARD_REASON, classifyPlanGuardRejection } from '../lib/guard.js'
+import { callEvent, denialEvent, event, planArgs, resultEvent } from './helpers.mjs'
 
 function fold(events, state = createPlanState()) {
   for (const item of events) state = applyPlanEvent(state, item)
@@ -18,7 +19,7 @@ function fold(events, state = createPlanState()) {
 test('the definition shape matches the session projection contract', () => {
   const definition = createPlanProjectionDefinition()
   assert.equal(definition.key, PLAN_PROJECTION_KEY)
-  assert.equal(definition.stateVersion, 2)
+  assert.equal(definition.stateVersion, 3)
   assert.deepEqual(definition.init(), createPlanState())
   assert.equal(definition.wire.summary, false)
   assert.equal(typeof definition.apply, 'function')
@@ -28,7 +29,8 @@ test('the definition shape matches the session projection contract', () => {
   assert.equal(view.hasPlan, false)
   assert.equal(view.status, 'idle')
   assert.equal(view.active, null)
-  assert.equal(view.version, 3)
+  assert.equal(view.version, 4)
+  assert.deepEqual(view.guard, { consecutiveRejections: 0, tripped: false, lastKind: null })
   assert.deepEqual(view.timings, [])
   assert.equal(view.observedAt, null)
   assert.equal(definition.wire.viewSchema.parse(view), view)
@@ -350,4 +352,79 @@ test('a new turn clears timing state and legacy plans without estimates still pr
   assert.equal(legacy.timings[0].actualMs, null)
   assert.equal(legacy.timings[0].active, false)
   assert.deepEqual(applyPlanEvent.apply(null, [state, event('turn/start', { turn: 2 }, 2_000)]).timings, [])
+})
+
+test('consecutive guard denials are counted from durable tool results and reset on resolution', () => {
+  let state = applyPlanEvent(createPlanState(), event('turn/start', { turn: 1 }, 1_000))
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const callId = `denied-${attempt}`
+    state = fold([
+      callEvent('read', { path: 'notes.txt' }, callId, 1_100 + attempt * 10),
+      denialEvent(callId, PLAN_GUARD_REASON, 1_200 + attempt * 10),
+    ], state)
+    assert.deepEqual(planView(state).guard, {
+      consecutiveRejections: attempt,
+      tripped: attempt >= 3,
+      lastKind: 'no-plan',
+    })
+  }
+
+  // An allowed context/discovery call is productive, but by itself it does
+  // not resolve the gate or cool the breaker.
+  state = fold([
+    callEvent('compress', {}, 'context-1', 1_300),
+    resultEvent('context-1', false, 1_310),
+    callEvent('skill', { name: 'dsh-doc' }, 'discovery-1', 1_320),
+    resultEvent('discovery-1', false, 1_330),
+  ], state)
+  assert.equal(planView(state).guard.consecutiveRejections, 3)
+  assert.equal(planView(state).guard.tripped, true)
+
+  // Asking the user is the resolution the breaker directs the model to take.
+  state = fold([
+    callEvent('ask_user_question', { questions: [] }, 'ask-1', 1_400),
+    resultEvent('ask-1', false, 1_500),
+  ], state)
+  assert.deepEqual(planView(state).guard, { consecutiveRejections: 0, tripped: false, lastKind: null })
+
+  // A pending-plan denial streak is also cleared by saving a plan.
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, planArgs(), 'plan-1', 1_600),
+    resultEvent('plan-1', false, 1_610),
+  ], state)
+  state = fold([
+    callEvent('pwsh', { command: 'echo hi' }, 'denied-pending', 1_700),
+    denialEvent('denied-pending', PLAN_APPROVAL_REASON, 1_710),
+  ], state)
+  assert.equal(planView(state).guard.lastKind, 'approval')
+  assert.equal(planView(state).guard.consecutiveRejections, 1)
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, planArgs({ approval: 'approved' }), 'plan-2', 1_800),
+    resultEvent('plan-2', false, 1_810),
+  ], state)
+  assert.deepEqual(planView(state).guard, { consecutiveRejections: 0, tripped: false, lastKind: null })
+
+  // A blocked denial is classified too, and turn end clears transient state.
+  const blocked = planArgs({ approval: 'approved', nodes: [{ id: 'b', title: 'Blocked', status: 'blocked', note: 'Missing compiler' }] })
+  state = fold([
+    callEvent(PLAN_TOOL_NAME, blocked, 'plan-3', 1_900),
+    resultEvent('plan-3', false, 1_910),
+    callEvent('read', { path: 'notes.txt' }, 'denied-blocked', 1_920),
+    denialEvent('denied-blocked', PLAN_BLOCKED_REASON, 1_930),
+  ], state)
+  assert.equal(planView(state).guard.lastKind, 'blocked')
+  state = applyPlanEvent(state, event('turn/end', { turn: 1 }, 2_000))
+  assert.deepEqual(planView(state).guard, { consecutiveRejections: 0, tripped: false, lastKind: null })
+})
+
+test('guard rejection messages are recognized without misclassifying ordinary tool errors', () => {
+  const message = (text, isError = true) => ({ role: 'tool', isError, content: [{ type: 'text', text }] })
+  assert.equal(classifyPlanGuardRejection(message(`Error: ${PLAN_GUARD_REASON}`)), 'no-plan')
+  assert.equal(classifyPlanGuardRejection(message(`Error: Error: ${PLAN_APPROVAL_REASON}`)), 'approval')
+  assert.equal(classifyPlanGuardRejection(message(PLAN_BLOCKED_REASON)), 'blocked')
+  assert.equal(classifyPlanGuardRejection(message('Error: Plan guard circuit breaker [approval]: stop retrying')), 'approval')
+  assert.equal(classifyPlanGuardRejection(message('Error: command exited with code 1')), null)
+  assert.equal(classifyPlanGuardRejection(message(PLAN_GUARD_REASON, false)), null)
+  assert.equal(classifyPlanGuardRejection({ role: 'tool', isError: true, content: 'Error: ' + PLAN_GUARD_REASON }), 'no-plan')
+  assert.equal(classifyPlanGuardRejection(null), null)
 })

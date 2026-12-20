@@ -38,3 +38,17 @@ export function resultEvent(callId = 'call-1', isError = false, time = 1_200) {
     },
   }, time)
 }
+
+/** Mirrors the durable tool/result record written when the host guard denies a call. */
+export function denialEvent(callId, reason, time = 1_200) {
+  return event('tool/result', {
+    turn: 1,
+    step: 0,
+    message: {
+      role: 'tool',
+      toolCallId: callId,
+      isError: true,
+      content: [{ type: 'text', text: `Error: ${reason}` }],
+    },
+  }, time)
+}

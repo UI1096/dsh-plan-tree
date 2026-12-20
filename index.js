@@ -62,11 +62,16 @@ export async function apply(ctx) {
         if (counts.blocked > 0) {
           guidance = 'The sidebar now shows this tree. A step is blocked, so stop before deviating or improvising. ' +
             'Keep the blocked step with a short note, explain what is missing or has changed, and present concrete options to the user. ' +
-            'Only plan_tree and ask_user_question are allowed now. Wait for the user\'s explicit response; ' +
+            'Only plan_tree, ask_user_question, and session context tools (such as compress) are allowed now, together with skill and read-only discovery tools; if you need one, use it and then immediately ask the user with ask_user_question. ' +
+            'Never retry a refused work call; repeated denials escalate to a circuit-breaker stop. ' +
+            'Wait for the user\'s explicit response; ' +
             'after they supply what is missing or authorize a changed approach, submit the revised unblocked plan with approval:"approved", then continue.'
         } else if (!approved) {
           guidance = 'The sidebar shows this proposal and is waiting for the user\'s confirmation. Do not call work tools yet. ' +
-            'Briefly explain the approach and ask the user to confirm (ask_user_question is recommended), then wait. ' +
+            'Briefly explain the approach and ask the user to confirm with ask_user_question now, then wait. ' +
+            'Session context tools such as compress remain available, as do skill and read-only discovery tools; if you need one, use it once and then immediately ask. ' +
+            'Repeatedly calling a denied work tool escalates to a circuit-breaker stop and still never grants approval. ' +
+            'Never retry a refused work tool. ' +
             'Only after the user explicitly says yes, call plan_tree again with the same plan and approval:"approved"; then continue.'
         } else {
           guidance = 'The user has confirmed this approach. Continue with the first unfinished step directly; ' +

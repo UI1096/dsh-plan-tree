@@ -113,6 +113,9 @@ window.__ModuleLoader__.load({
       'progress.blocked': '{count} 项受阻',
       'approval.pending': '待你确认',
       'approval.approved': '已确认范围',
+      'guard.eyebrow': '守卫熔断 · 连续被拒 {count} 次',
+      'guard.title': '模型仍在重试被拦截的工具',
+      'guard.hint': '计划状态没有改变。请直接回复确认、选择方案或中止本轮，不要让它继续重试。',
       'tree.aria': '任务计划树',
       'node.pending': '待开始',
       'node.in_progress': '进行中',
@@ -211,6 +214,9 @@ window.__ModuleLoader__.load({
       'progress.blocked': '{count} blocked',
       'approval.pending': 'Awaiting confirmation',
       'approval.approved': 'Confirmed scope',
+      'guard.eyebrow': 'Guard circuit breaker · {count} denials in a row',
+      'guard.title': 'The model is still retrying a blocked tool',
+      'guard.hint': 'The plan state has not changed. Reply to confirm, choose an option, or stop the turn instead of letting it retry.',
       'tree.aria': 'Task plan tree',
       'node.pending': 'Not started',
       'node.in_progress': 'In progress',
@@ -475,6 +481,41 @@ window.__ModuleLoader__.load({
   word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+/* Circuit breaker: the model kept retrying a denied call instead of asking. */
+.dsh-plan-tree .pt-guard-alert {
+  --pt-tone: var(--pt-warn);
+  flex: none;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--pt-tone) 38%, var(--pt-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--pt-tone) 11%, var(--pt-surface));
+}
+.dsh-plan-tree .pt-guard-eyebrow {
+  margin: 0;
+  color: color-mix(in srgb, var(--pt-tone) 62%, var(--pt-text));
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+}
+.dsh-plan-tree .pt-guard-title {
+  margin: 3px 0 0;
+  color: var(--pt-text);
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dsh-plan-tree .pt-guard-hint {
+  margin: 3px 0 0;
+  color: var(--pt-text-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 /* Loading */
@@ -1525,11 +1566,23 @@ window.__ModuleLoader__.load({
           h('span', { className: 'pt-live-eyebrow' }, now.eyebrow)),
         h('h2', { className: 'pt-live-title', title: now.title }, now.title),
         h('p', { className: 'pt-live-hint' }, now.hint))
+      const guardInfo = view.guard !== null && typeof view.guard === 'object' ? view.guard : null
+      const guardTripped = guardInfo?.tripped === true
+      const rejectionCount = Number.isFinite(guardInfo?.consecutiveRejections)
+        ? Math.max(0, Math.floor(guardInfo.consecutiveRejections))
+        : 0
+      const guardAlert = guardTripped
+        ? h('div', { className: 'pt-guard-alert', role: 'alert', 'data-kind': guardInfo.lastKind ?? 'unknown' },
+          h('p', { className: 'pt-guard-eyebrow' }, t('guard.eyebrow', { count: rejectionCount })),
+          h('p', { className: 'pt-guard-title' }, t('guard.title')),
+          h('p', { className: 'pt-guard-hint' }, t('guard.hint')))
+        : null
 
       let content
       if (!hasPlan) {
         content = [
           liveCard,
+          guardAlert,
           h('div', { className: 'pt-empty', key: 'empty' },
             h(EmptyArt),
             h('h2', { className: 'pt-empty-title' }, t('empty.title')),
@@ -1538,6 +1591,7 @@ window.__ModuleLoader__.load({
       } else {
         content = [
           liveCard,
+          guardAlert,
           h('section', { className: 'pt-plan', key: 'plan', 'aria-label': t('plan.eyebrow') },
             h('div', { className: 'pt-plan-head' },
               h('div', { className: 'pt-plan-copy' },

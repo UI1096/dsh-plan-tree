@@ -298,6 +298,66 @@ test('a pending proposal is shown clearly but never looks approved or executing'
   assert.equal(classesOf(pending, 'pt-node-title').length, 2)
 })
 
+test('the circuit breaker is surfaced as an actionable warning without changing plan state', () => {
+  const h = setupClient()
+  const t = translateZh(h)
+  const component = h.slots[0].component
+  const pendingProps = {
+    approval: 'pending',
+    active: null,
+    nodes: [
+      { id: 'root', title: 'Ship the plan', status: 'pending' },
+      { id: 'child', title: 'Verify panel', status: 'pending', parent: 'root' },
+    ],
+  }
+
+  // Below the threshold there is no alarming banner.
+  const below = component({
+    useProjection: () => plannedView('plan:waiting', {
+      ...pendingProps,
+      guard: { consecutiveRejections: 2, tripped: false, lastKind: 'approval' },
+    }),
+    t,
+  })
+  assert.equal(classesOf(below, 'pt-guard-alert').length, 0)
+  assert.equal(classesOf(below, 'pt-live')[0].props['data-tone'], 'awaiting')
+
+  const tripped = component({
+    useProjection: () => plannedView('plan:waiting', {
+      ...pendingProps,
+      guard: { consecutiveRejections: 3, tripped: true, lastKind: 'approval' },
+    }),
+    t,
+  })
+  const alerts = classesOf(tripped, 'pt-guard-alert')
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].props.role, 'alert')
+  assert.equal(alerts[0].props['data-kind'], 'approval')
+  assert.equal(textOf(classesOf(tripped, 'pt-guard-eyebrow')[0]), '守卫熔断 · 连续被拒 3 次')
+  assert.equal(textOf(classesOf(tripped, 'pt-guard-title')[0]), '模型仍在重试被拦截的工具')
+  assert.match(textOf(alerts[0]), /计划状态没有改变/)
+  // The warning does not disguise the plan as approved or running.
+  assert.equal(classesOf(tripped, 'pt-live')[0].props['data-tone'], 'awaiting')
+  assert.equal(textOf(classesOf(tripped, 'pt-chip').find((chip) => chip.props['data-approval'] === 'pending')), '待你确认')
+  assert.equal(textOf(tripped).includes('已确认范围'), false)
+  assert.equal(textOf(tripped).includes('进行中'), false)
+  assert.match(h.doc.nodes[0].textContent, /\.pt-guard-alert/)
+  assert.match(h.doc.nodes[0].textContent, /\.pt-guard-title/)
+
+  // The breaker also works before any plan exists: show the alert with the empty state.
+  const noPlan = component({
+    useProjection: () => fakeView({
+      turnActive: true,
+      guard: { consecutiveRejections: 4, tripped: true, lastKind: 'no-plan' },
+    }),
+    t,
+  })
+  assert.equal(classesOf(noPlan, 'pt-guard-alert').length, 1)
+  assert.equal(classesOf(noPlan, 'pt-guard-alert')[0].props['data-kind'], 'no-plan')
+  assert.match(textOf(classesOf(noPlan, 'pt-guard-eyebrow')[0]), /连续被拒 4 次/)
+  assert.equal(classesOf(noPlan, 'pt-empty').length, 1)
+})
+
 test('approved work and a new blocker take precedence over the awaiting banner', () => {
   const h = setupClient()
   const t = translateZh(h)
