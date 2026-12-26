@@ -2,7 +2,7 @@
   "name": "@local/dsh-plan-tree",
   "version": "0.1.0",
   "private": true,
-  "description": "See how the AI intends to execute a task with a live, expandable plan tree in the DSH right sidebar. Confirm once, then let it work within the approved scope; it checks back only for a major deviation or a missing resource.",
+  "description": "Plan-first guardrails for full-permission AI work in DSH: confirm the approach once in a live sidebar plan tree, keep execution inside that scope, and stop for material drift or missing prerequisites. Coding plans inventory existing implementations, dependencies, tools, and DSH capabilities first, preferring reuse over reinventing wheels.",
   "homepage": "https://github.com/UI1096/dsh-plan-tree#readme",
   "bugs": {
     "url": "https://github.com/UI1096/dsh-plan-tree/issues"

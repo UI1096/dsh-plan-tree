@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Arbre de plan de tâches",
-    "description": "Voyez comment l’IA compte s’y prendre : un arbre de plan évolutif et dépliable dans la barre latérale droite montre les étapes, les outils et l’action en cours. Vous confirmez une seule fois avant le démarrage ; ensuite, elle avance dans le cadre validé et ne revient vous voir qu’en cas d’écart majeur ou de ressource manquante."
+    "description": "Affiche l’approche prévue dans un arbre de plan en direct et ne démarre qu’après votre confirmation. Même avec toutes les autorisations, les outils de travail restent verrouillés jusqu’à l’approbation et se referment en cas d’écart majeur ou de prérequis manquant. Pour le code, DSH est invité à recenser d’abord les implémentations, dépendances, outils et capacités existants afin de réutiliser plutôt que de réinventer la roue."
   }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Árvore de plano de tarefas",
-    "description": "Veja como a IA pretende executar a tarefa: uma árvore de plano ao vivo e expansível na barra lateral direita mostra as etapas, as ferramentas e a ação atual. Você confirma apenas uma vez antes de começar; depois, ela segue dentro da abordagem aprovada e só procura você de novo se houver um desvio importante ou faltar algum recurso."
+    "description": "Mostra a abordagem pretendida em uma árvore de plano ao vivo e só começa depois da sua confirmação. Mesmo com permissões totais, as ferramentas de trabalho ficam bloqueadas até a aprovação e voltam a ser bloqueadas diante de um desvio importante ou de pré-requisitos ausentes. Em tarefas de código, o DSH é orientado a levantar primeiro implementações, dependências, ferramentas e recursos existentes, preferindo reutilizar a reinventar a roda."
   }
 }

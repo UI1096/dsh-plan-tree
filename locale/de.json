@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Aufgabenplan-Baum",
-    "description": "Sieh auf einen Blick, wie die KI die Aufgabe angehen will: Ein aufklappbarer Aufgabenplan im rechten Seitenbereich zeigt Schritte, Werkzeuge und die aktuelle Aktion in Echtzeit. Du bestätigst einmal vor dem Start; danach arbeitet sie im vereinbarten Rahmen weiter und meldet sich nur bei einer wesentlichen Abweichung oder fehlenden Ressource erneut."
+    "description": "Zeigt den geplanten Ablauf im Live-Aufgabenplan in der Seitenleiste und startet erst nach deiner einmaligen Bestätigung. Auch mit vollen Berechtigungen bleiben Arbeitswerkzeuge bis zur Freigabe gesperrt und schließen sich bei wesentlicher Abweichung oder fehlenden Voraussetzungen erneut. Bei Coding-Aufgaben werden zuerst vorhandene Implementierungen, Abhängigkeiten, Werkzeuge und DSH-Fähigkeiten geprüft, damit Wiederverwendung Vorrang vor dem Nachbauen hat."
   }
 }

@@ -266,7 +266,7 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 
 ## 8. 测试策略与已做验证
 
-- `test/plan.test.mjs`：规范化、去空白、限制边界、重复 id、缺失父、环、未知字段、输出计数、`approval` 默认值/允许值/非法值拒绝、步骤详情与子步骤、`estimateMinutes` 的正数/范围/小数位/类型校验与 schema 关键字、`overdueReason` 清理/长度/类型校验、旧计划省略耗时的兼容、策略明文要求。
+- `test/plan.test.mjs`：规范化、去空白、限制边界、重复 id、缺失父、环、未知字段、输出计数、`approval` 默认值/允许值/非法值拒绝、步骤详情与子步骤、`estimateMinutes` 的正数/范围/小数位/类型校验与 schema 关键字、`overdueReason` 清理/长度/类型校验、旧计划省略耗时的兼容、策略明文要求（含编码任务先盘点、复用优先、新建须说明理由，以及不把提示词引导误称为自动查重）。
 - `test/activity.test.mjs`：各工具类型目标摘要、长文本截断、畸形参数不抛错。
 - `test/projection.test.mjs`：definition 契约（`stateVersion:3`、视图 `version:4`）、成功结果才替换计划、失败候选不发布、`approval` 随成功结果更新且旧日志缺字段兼容、生命周期状态、中断后 stopped、视图缓存；计时跨提交累计/保留原因、暂停后不因墙钟流逝增长、完成后冻结、`pending` 不产生虚假活跃时间、`turn/end` 冻结并能恢复重放；真实守卫拒绝（含升级文案）累加连续计数、普通工具错误与允许的上下文/发现工具不误计也不重置、有效 `plan_tree`/`ask_user_question`/用户消息/回合边界会重置。
 - `test/timing.test.mjs`：纯计时快照、累计与恢复（暂停/完成/待开始不虚增）、`buildTimingView` 超时/未超时/缺预估/无记录/原因保留、`overdueReview` 只提醒无原因且仍存在的节点、回合结束冻结幂等、旧节点与异常计时记录容错。
@@ -275,15 +275,15 @@ session 事件日志 ──► sessionProjections(plan_tree) ──► wire view
 - `test/client.test.mjs`：使用伪浏览器环境加载真实 `client.js`，验证模块注册、依赖注入、样式清理、locale、tab 与 slot、自动打开规则和清理；原生 `details/summary` 展开后的详情、工具并集、带序号子步骤、中英文文案、旧计划空详情回退、完成卡片正确数字；pending 时显示待确认且不显示运行中、approved 时显示已确认范围、blocked 时显示警示不显示正在推进；每秒计时状态、已用/预计/实际/超时徽标与原因、原因缺失回退、旧数据无耗时不显示；连续拒绝达到阈值时显示可操作的熔断告警（有计划与无计划两种空态），同时保持待确认语义、不伪装成已批准或进行中。
 - Windows 上早期受限沙箱中 `node --test` 默认的隔离子进程曾被拦为 `spawn EPERM`，所以文档命令保留 `--test-isolation=none`（全部为纯函数/伪对象测试）。守卫加固后的最终回归使用 DSH 自带 Node `v24.22.3`：`& "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" --test --test-isolation=none "test/*.test.mjs"`，**65/65 通过**。耗时版此前的回归为 58/58；首次真实重载发现 DSH JSON Schema 子集不接受 `minimum`/`maximum`，已改为运行时强校验并加入回归断言。
 - 安装后的详情版实测（2026-12-19 早前）：带 `detail`、`tools`、`substeps` 的真实 `plan_tree` 在重载后保存成功；在真实窗口展开步骤，看到「做什么」「需要调用」「详细步骤」与子步骤工具/说明。`scripts/verify-session.mjs` 列出历史失败但只把最后一次调用失败视为验证失败，并打印投影审批态。
-- **上一次确认流程改版实测（历史）**：代码与旧测试调整后当时 41/41 通过；停用再启用 `include:plan-tree` 后实时会话已出现“先展示、确认一次后直接执行、重大偏离或缺前置条件才停”的提示与守卫；真实提交获批 4 步计划成功，窗口显示「已确认范围」，只有「任务计划」页签。该次验收截图保留在 [`plan-tree-expanded.png`](plan-tree-expanded.png)。
-- **本次计时版真实运行实测**：58/58 自动化通过；重载 `include:plan-tree` 后先因受限 schema 的 `minimum/maximum` 关键字激活失败，代码改为类型声明加 `normalizePlan` 运行时校验并回归后重新启用成功。向当前真实会话写入带 5 步、每步预估与说明的获批计划成功（4 步完成、最后一步进行中）。只读重放 `scripts/verify-session.mjs` 确认最新投影为 `approval=approved`、`4/4` 节点有说明与工具、耗时数据与超时原因存在。实际 DSH 窗口截图中第一步显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及实际原因，进行中步骤由 21 秒跳到 23 秒，证明前端在无新事件时仍每秒刷新；徽标「已确认范围」、进度 80% 正常。
-- **双语真实界面截图**：README 的英文段使用 [`plan-tree-timing.en.png`](plan-tree-timing.en.png) 与 [`plan-tree-expanded.en.png`](plan-tree-expanded.en.png)，中文段使用 [`plan-tree-timing.zh.png`](plan-tree-timing.zh.png) 与 [`plan-tree-expanded.zh.png`](plan-tree-expanded.zh.png)。它们都是从真实 DSH 桌面窗口裁剪的右侧栏画面（369×978）。
-- 英文计时图在把 DSH 语言设为 English 后拍摄，包含英文界面的预估、实际耗时、超时时长与原因、实时增长的进行中步骤及确认徽标；英文详情图展开了步骤，包含 `What this step does`、`Tools needed` 与 `Detailed steps`。中文计时图与旧版中文详情图保留原画面，旧文件名 `plan-tree-timing.png`、`plan-tree-expanded.png` 继续作为兼容副本存在。为支持实时切换语言，客户端额外注册了 `sidebar.right.pane.tab.title` 插槽，让已打开的「任务计划 / Task plan」页签标题也跟随 locale。
+- **上一次确认流程改版实测（历史）**：代码与旧测试调整后当时 41/41 通过；停用再启用 `include:plan-tree` 后实时会话已出现“先展示、确认一次后直接执行、重大偏离或缺前置条件才停”的提示与守卫；真实提交获批 4 步计划成功，窗口显示「已确认范围」，只有「任务计划」页签。演示截图已按要求删除，因此不再在仓库中提供。
+- **本次计时版真实运行实测**：58/58 自动化通过；重载 `include:plan-tree` 后先因受限 schema 的 `minimum/maximum` 关键字激活失败，代码改为类型声明加 `normalizePlan` 运行时校验并回归后重新启用成功。向当前真实会话写入带 5 步、每步预估与说明的获批计划成功（4 步完成、最后一步进行中）。只读重放 `scripts/verify-session.mjs` 确认最新投影为 `approval=approved`、`4/4` 节点有说明与工具、耗时数据与超时原因存在。实际 DSH 窗口中第一步显示「预计 10 分钟 · 已用 11 分 48 秒 · 超时 1 分 49 秒」及实际原因，进行中步骤由 21 秒跳到 23 秒，证明前端在无新事件时仍每秒刷新；徽标「已确认范围」、进度 80% 正常。
+- **双语界面验证（历史记录）**：曾在真实 DSH 桌面窗口的右侧栏（369×978）分别验证英文和中文界面。英文界面检查了预估、实际耗时、超时时长与原因、实时增长的进行中步骤及确认徽标，并展开步骤核对 `What this step does`、`Tools needed` 与 `Detailed steps`；中文界面保留原验收结果。为支持实时切换语言，客户端额外注册了 `sidebar.right.pane.tab.title` 插槽，让已打开的「任务计划 / Task plan」页签标题也跟随 locale。相关演示截图已从仓库删除。
 - **守卫加固版只读重放验证（2026-12-20）**：用真实的 `session.v4.jsonl.zstd`（只读解压、不写回）重放 `7d6090d3` 的 8,863 条事件与 `fe6f7a1e` 的 9,274 条事件，得到视图 `version:4`。日志中 2+1 与 54+64 次真实守卫拒绝被分类，25+27 次普通工具错误被忽略；`7d6090d3` 只有 3 段长度为 1 的拒绝，均未触发熔断；`fe6f7a1e` 的 14 段拒绝中 7 段达到阈值（最长 37 次），分别由 `turn/end`（5 段）与 `user/message`（2 段）冷却。两份日志最终计数都回到 0，审批状态没有被重放器修改。本轮未重新操作真实桌面窗口截图：熔断告警的 DOM、中英文文案与状态样式由 `client.test.mjs` 的伪浏览器渲染覆盖，确定性拒绝/放行与计数由 `guard.test.mjs`、`projection.test.mjs`、`host.test.mjs` 覆盖。
 
 ## 9. 已知取舍与后续可扩展点
 
 - **确认一次 + 状态闸门，而不是逐步批准**：用户体验目标是不要每个常规编译/命令都打断；因此守卫只按 plan 的 `approval` 和 `blocked` 做粗粒度闸门，不按工具做 ask-per-command。代价是“偏离是否重大”依赖模型理解提示词，不能完全靠程序判定。提示词列举正反例并要求受阻/重大改道先提交 `pending` 来降低误判。
+- **复用优先是提示词引导，不是语义查重**：计划工具说明与系统提示要求编码任务先只读盘点项目现有实现、依赖、已安装工具和 DSH 能力，优先复用或扩展；确实需要新建辅助函数、包或子系统时，须在 `note`/`detail` 说明检查过什么以及现有方案为何不合适。守卫不会分析代码语义，也不会因为疑似重复实现而拒绝工具；它仍只确定性地执行审批与受阻闸门。把这条引导写进提示词，是为了让“不要重复造轮子”成为模型规划时的明确动作，而不是 README 里的空泛承诺。
 - **`pending` 与 `blocked` 分开**：pending 是“等你第一次确认或确认修订”；blocked 是某个步骤走不下去/需改变方向。一个已批准计划出现 blocked 会重新关门，即使同时留有进行中步骤；这样可以防止旧批准被当作无限许可。
 - **旧的 in-flight 兼容是有限豁免**：只对安装/重载前已开始且计划缺 `approval` 的旧版回合放行；新规范化输出总是包含 `approval`，新调用/新 turn 都受守卫约束；显式 pending/blocked 对老回合同样生效。
 - **授权语义不是密码学认证**：守卫信任模型写入的 `approval` 状态，不能验证用户真实答复；模型违背指令自行批准属于会被日志记录的行为违规，不是技术绕过。真正的权限仍由 DSH 自身访问控制与沙箱负责。

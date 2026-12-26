@@ -4,17 +4,23 @@
 
 ## English
 
-> **See the intended approach. Give one go-ahead. Then let DSH work within it.** It comes back to you only when the direction changes or something essential is missing.
+> **More autonomy, less drift.** Confirm the direction once, then keep DSH inside it — and make it check what already exists before building something new.
 
-`dsh-plan-tree` is a zero-dependency, no-build plugin for DeepSeek Harness (DSH). It turns how the AI intends to execute a task into a live, expandable plan tree in the right sidebar. You can see what DSH is doing in plain language, how each step is progressing, and whether anything needs your decision.
+`dsh-plan-tree` is a zero-dependency, no-build plugin for DeepSeek Harness (DSH) that adds plan-first guardrails to long-running, high-autonomy work. It turns the intended approach into a live, expandable plan tree in the right sidebar, so you can see what DSH plans to do, how each step is progressing, and when it needs your decision.
 
-![Live English plan-tree sidebar showing estimates, elapsed time, and an overdue reason](docs/plan-tree-timing.en.png)
+### Problems it solves
+
+- **Scope drift when the agent has full permissions.** Broad autonomy reduces interruptions, but on long tasks a model can wander from the original goal, widen the scope, silently switch its main approach, or keep pushing when a required resource is missing. `dsh-plan-tree` makes the approach visible before execution and puts a state gate in front of work tools: no approved plan, no work; a material change or missing prerequisite must be explained and confirmed before execution continues. Once a direction is approved, routine reads, edits, builds, and tests inside it no longer need repeated permission.
+- **Reinventing the wheel.** An agent may start writing a helper, package, or subsystem without checking whether the repository, an installed dependency, or DSH already provides a fitting solution. For coding and implementation tasks, the plugin asks DSH to include an early read-only inventory of existing implementations, dependencies, installed tools, and DSH capabilities, prefer reuse or extension, and state what it checked and why existing options do not fit if a new implementation is genuinely needed.
+
+The deterministic guard enforces approval and blocked state; it does not analyze your code for semantic duplication or independently decide whether a step has drifted. Reuse-first planning and recognizing a material deviation are prompt-and-state obligations made visible in the plan tree. This is a workflow guardrail, not a replacement for filesystem, sandbox, or permission controls.
 
 ### Highlights
 
 - **Show before acting.** Every new task starts with `plan_tree`: DSH presents its approach in the sidebar with the status **Needs your OK**. Work tools stay locked until the plan is confirmed.
 - **Confirm once, then work within scope.** After you explicitly agree, DSH confirms the same plan and moves ahead. Reading files, editing code within the approved scope, using an already-installed compiler or runtime, choosing ordinary build flags, running tests, and retrying transient failures do not need repeated permission.
 - **Ask again only for a real change or a missing prerequisite.** If the task needs a different core approach, a wider scope, more cost or risk, or something that is not available locally — a compiler, dependency, credential, or required file — DSH stops, marks the affected step **Blocked**, and explains the options.
+- **Inventory before building.** For coding work, the planning prompt asks for an early read-only check of existing project implementations, dependencies, installed tools, and DSH capabilities. DSH should reuse or extend a fitting solution and justify any genuinely necessary new helper, package, or subsystem. This is model guidance, not automatic duplicate-code detection.
 - **Concise live activity.** The top card tells you what is happening right now, such as reading a particular file or running a command. Progress updates as the plan advances.
 - **Every step can be expanded.** Click a step to see what it does, which real DSH tools it needs, and its ordered sub-steps.
 - **Progress includes time.** Each step shows an estimate and either elapsed time while active or actual time once finished. Running over an estimate is informational only: it shows how long over and why, and never pauses work or asks for another confirmation.
@@ -25,12 +31,12 @@ Just give DSH a normal task. No special command is required. For example, imagin
 
 1. **See the intended approach.** The first tool call is `plan_tree`, normally with `approval:"pending"` and every step `pending`. The right sidebar shows the plan, and the status reads **Needs your OK**. You can already expand any step to inspect its details and required tools.
 2. **Confirm once.** DSH briefly restates the goal and approach and asks whether to proceed. You can simply reply “Yes, go ahead”; if you want changes, say what to change.
-3. **Work within the confirmed scope.** DSH updates the same plan to `approval:"approved"` and marks the current step `in_progress`. The guard opens. An existing compiler or runtime, project files, code edits, commands, and tests inside that scope now run without a separate confirmation for each action.
+3. **Work within the confirmed scope.** DSH updates the same plan to `approval:"approved"` and marks the current step `in_progress`. The guard opens. An existing compiler or runtime, project files, code edits, commands, and tests inside that scope now run without a separate confirmation for each action. For coding work, DSH first inventories existing implementations, dependencies, installed tools, and DSH capabilities; it prefers reuse or extension and records what it checked and why a new helper, package, or subsystem is genuinely necessary.
 4. **Stop before a material deviation.** If the required compiler or environment is not present, a dependency or credential is missing, extra software must be installed, or DSH wants to switch the core technical approach or change scope, cost, or risk, it must stop first. It keeps the affected step `blocked`, submits a revised plan with `approval:"pending"`, and explains what is missing and which options exist.
 5. **Resume after an explicit decision.** Once you provide the missing resource or choose a different approach, DSH records the revised, unblocked plan with `approval:"approved"` and resumes. Work tools are refused while the plan is blocked.
 6. **Keep the process visible.** The live card shows the current file, command, or other action; the tree shows progress and timing; expanded steps keep the detail needed to understand the work.
 
-Pure conversation does not need a plan. Delegated sub-agent tasks are outside the top-level planning guard. The guard enforces **no confirmation, no work** and **blocked, no work**. Whether DSH actually received your consent is a prompt-and-state contract, not a cryptographic check; see [Guard behavior](#guard-behavior-at-a-glance).
+Pure conversation does not need a plan. Delegated sub-agent tasks are outside the top-level planning guard. The guard enforces **no confirmation, no work** and **blocked, no work**. Whether DSH actually received your consent, kept a step on topic, or avoided semantic duplication is a prompt-and-state contract, not something the guard analyzes or a cryptographic check; see [Guard behavior](#guard-behavior-at-a-glance).
 
 ### Timing and overruns
 
@@ -161,7 +167,7 @@ Verified on **2026-12-20** with the guard-hardening working tree (including the 
 - **Automated:** `65/65` passed on Node `v24.22.3`. The context/discovery exemptions are covered across no-plan, pending, and blocked states; repeated denials, breaker warnings, timing behavior, and legacy fallback all pass. DSH validates tool schemas against a subset that does not support `minimum`/`maximum`, so the range is enforced at runtime by `normalizePlan` and covered by tests.
 - **Read-only real-session replay:** Replaying two saved DSH session logs through the updated projection recognized 121 genuine guard denials and ignored 52 ordinary tool errors. In the first log (`7d6090d3`), the three denials were isolated, so the breaker did not open. In the second (`fe6f7a1e`), 54 no-plan and 64 approval denials formed 14 streaks; seven reached the threshold and cooled when the turn ended (five) or a new user message arrived (two). Neither replay changed a plan's approval state or modified a session log.
 - **Real reload and plan write (timing release):** After disabling and re-enabling the host plugin, DSH accepted a real five-step plan containing `estimateMinutes`, `approval:"approved"`, and step details.
-- **Real window (timing release):** The sidebar showed `Est. 10m`, `Elapsed 11m 48s`, and `1m 49s over` together with the actual overdue reason. The next active step advanced from `21s` to `23s` while being observed, proving that live timing updates between tool events. Status, details, and progress remained functional. See the English [timing screenshot](docs/plan-tree-timing.en.png) and [expanded details screenshot](docs/plan-tree-expanded.en.png), both cropped from the real DSH window.
+- **Real window (timing release):** The sidebar showed `Est. 10m`, `Elapsed 11m 48s`, and `1m 49s over` together with the actual overdue reason. The next active step advanced from `21s` to `23s` while being observed, proving that live timing updates between tool events. Status, details, and progress remained functional.
 
 Earlier verification on **2026-12-19** established the plan-first confirmation flow: live hot-reload injected the new prompt, a real confirmed four-step plan was accepted, and the window showed only this plugin's **Task plan** tab. Deliberate rejection paths (pending or blocked plans left in the active conversation) are exercised by the unit and host tests rather than by halting the user's real task. Consent itself is interpreted from the user's reply by the model; the guard enforces the recorded state and cannot authenticate whether the reply truly occurred.
 
@@ -188,7 +194,7 @@ dsh-plan-tree/
 │  └─ guard.js              # Plan-first, confirmed-scope, blocked-authorization gate
 ├─ locale/                  # Plugin-manager metadata translations
 ├─ scripts/verify-session.mjs
-├─ test/                    # 58 node:test cases
+├─ test/                    # 65 node:test cases
 └─ docs/DESIGN.md           # Architecture, state machine, contracts, trade-offs
 ```
 
@@ -198,17 +204,23 @@ dsh-plan-tree/
 
 ## 简体中文
 
-> **先让你看见打算怎么做，得到一次确认后再动手。** 获批后在方案范围内推进，只有方向变了或缺了必要的东西才再来问你。
+> **更放权，也不跑偏。** 方向确认一次，接下来让 DSH 在获批范围内放手做；写新代码前先查已有实现，别重复造轮子。
 
-`dsh-plan-tree` 是一个无需构建、零第三方依赖的 DeepSeek Harness（DSH）插件。它把 AI 的执行思路变成右侧边栏里一棵实时、可展开的任务计划树：用精简的话告诉你它此刻在做什么、每一步进展到哪里、是否有事情需要你决定。
+`dsh-plan-tree` 是一个无需构建、零第三方依赖的 DeepSeek Harness（DSH）插件，为长链路、高自主的工作加上“计划先行”的护栏。它把 AI 打算怎么执行任务变成右侧边栏里一棵实时、可展开的计划树：你能看到它打算做什么、每一步进行到哪、什么时候需要你决定。
 
-![中文界面的右侧栏实时展示预估、已用时间与超时原因](docs/plan-tree-timing.zh.png)
+### 它主要解决什么问题
+
+- **完全权限下，模型容易越做越偏。** 放开权限是为了少打断，但长任务里模型可能忘记原目标、擅自扩大范围、悄悄换掉主要技术路线，或者缺了关键资源还硬着头皮往下做。`dsh-plan-tree` 先让方案在执行前可见，再用状态闸门挡住工作工具：没有获批的计划就不能开工；出现重大变更或缺少必要前提，必须解释清楚并重新获得确认才能继续。方向获批后，范围内的常规读取、编辑、构建和测试不必反复请示。
+- **还没查已有实现，就开始重复造轮子。** 模型可能在没看仓库、已安装依赖或 DSH 能力的情况下，另写一套辅助函数、包或子系统。对于编码和实现任务，插件要求在计划中先安排只读盘点：检查项目现有实现、依赖、已安装工具和 DSH 能力，优先复用或扩展现成方案；确实需要新建时，要说清查过什么、为什么现有选项不合适。
+
+确定性守卫能执行审批与受阻状态，但不会分析代码是否语义重复，也不能独立判断某一步是否已经偏题。先盘点复用、识别重大偏离属于提示词与计划状态约定，并会在计划树中体现。它是工作流护栏，不替代文件系统、沙箱或权限控制。
 
 ### 核心特性
 
 - **先展示，再开工。** 每个新任务先调用 `plan_tree`，在侧边栏展示打算怎么执行，状态为「待你确认」。确认前，工作工具保持锁定。
 - **确认一次，范围内直接做。** 你明确同意后，DSH 确认同一方案并直接推进。读取项目文件、修改已确认范围内的代码、使用本机已有的编译器或运行环境、选择常规编译参数、运行测试、处理不改变方向的瞬时失败，都不需要反复请求许可。
 - **重大偏离或缺前置条件，才再次确认。** 如果必须换主要技术路线、改变目标或范围、扩大成本或风险，或者缺少编译器、依赖、凭据、关键文件等必要资源，DSH 必须先停下，把受影响的步骤标为「受阻」，说明情况和可选办法。
+- **先盘点，再动手写。** 对于编码或实现任务，计划提示会要求先做只读盘点：查看项目现有实现、依赖、已安装工具和 DSH 能力，优先复用或扩展现成方案；确实要新建辅助模块、包或子系统时，说明查过什么、为什么现有方案不合适。这是对模型的行为引导，不是自动查重。
 - **精简的实时活动。** 边栏顶部用一句话显示此刻正在做什么，例如正在读取某个文件或运行某条命令，并随计划推进刷新进度。
 - **每一步都能展开。** 点击步骤可查看它要做什么、需要哪些真实 DSH 工具，以及按顺序排列的详细子步骤。
 - **时间也看得见。** 每一步显示预计用时；开始时显示每秒累积的已用时间，完成后保留实际用时。超出预估只显示超了多久和原因，绝不因此暂停工作、改变审批或要求再次确认。
@@ -219,12 +231,12 @@ dsh-plan-tree/
 
 1. **先让你看打算怎么做。** 第一个工具调用是 `plan_tree`，通常为 `approval:"pending"`，所有步骤 `pending`。右侧栏自动打开「任务计划」，显示「待你确认」和「方案已展示，确认后执行」。此时已经可以展开任一步骤查看说明和所需工具。
 2. **只确认这一次。** DSH 简要复述目标和思路，问你是否按此执行。你可以直接说“对，就这么做”；想调整就告诉它改哪里。
-3. **在已确认范围内直接做。** DSH 把同一方案更新为 `approval:"approved"`，当前步骤设为 `in_progress`，守卫随之放行。已有的编译器或运行环境、项目文件、代码编辑、命令和测试属于已确认范围内的常规执行，不再逐条询问。例如本机已有 `gcc` 或 `clang` 时，可以直接选择合适的一个并使用常规参数。
+3. **在已确认范围内直接做。** DSH 把同一方案更新为 `approval:"approved"`，当前步骤设为 `in_progress`，守卫随之放行。已有的编译器或运行环境、项目文件、代码编辑、命令和测试属于已确认范围内的常规执行，不再逐条询问。例如本机已有 `gcc` 或 `clang` 时，可以直接选择合适的一个并使用常规参数。涉及编码时，先盘点项目现有实现、依赖、已安装工具和 DSH 能力，优先复用或扩展；确实需要新建辅助模块、包或子系统时，在步骤说明或备注里写明查过什么、为什么现有选项不合适。
 4. **出现重大偏离前先停下。** 如果根本没有所需的编译器或环境、缺少必要的依赖或凭据、必须安装额外软件，或者 DSH 想更换核心技术方案、改变范围、成本或风险，它必须先停止：保持受影响步骤为受阻，提交 `approval:"pending"` 的修订计划，并解释缺什么、有哪些选择。
 5. **获得你的明确决定后再继续。** 你补充了缺失资源或选择了替代办法后，DSH 用无受阻的修订计划和 `approval:"approved"` 记录你的决定，然后恢复执行。计划受阻期间，守卫会拒绝工作工具。
 6. **过程持续可见。** 顶部实时卡片显示当前操作的文件、命令或其他动作；计划树显示进度和每步耗时；展开步骤即可看到理解和核对工作所需的详情。
 
-纯聊天无需生成计划。被委派的子代理任务不经过顶层计划守卫。守卫能确定地执行“没有确认不能工作、受阻不能工作”；“用户是否真的确认”属于提示词与工具状态约定，不是密码学认证，详见[守卫行为](#守卫行为一览)。
+纯聊天无需生成计划。被委派的子代理任务不经过顶层计划守卫。守卫能确定地执行“没有确认不能工作、受阻不能工作”；用户是否真的确认、某一步是否仍切题、是否在语义上重复造轮子，属于提示词与计划状态约定，守卫不会分析代码语义，也不是密码学认证，详见[守卫行为](#守卫行为一览)。
 
 ### 每步耗时与超时说明
 
@@ -355,7 +367,7 @@ $node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\nod
 - **自动化：** `65/65` 通过（Node `v24.22.3`）。上下文/发现工具豁免在无计划、待确认、受阻三种状态下都有测试覆盖；连续拒绝计数、熔断警告、计时行为与旧计划回退也全部通过。DSH 对工具 schema 的支持是其子集，不接受 `minimum`/`maximum` 关键字，因此范围由 `normalizePlan` 在运行时强制校验并有测试覆盖。
 - **真实日志只读重放：** 把两份已保存的 DSH 会话日志重放进更新后的投影，准确识别出 121 次真实守卫拒绝，并忽略 52 次普通工具错误。第一份日志（`7d6090d3`）的 3 次拒绝彼此隔离，未触发熔断；第二份（`fe6f7a1e`）的 54 次 no-plan 与 64 次 approval 拒绝形成 14 段连续拒绝，其中 7 段达到阈值，并分别在回合结束（5 次）或用户新消息（2 次）时冷却。两次重放都没有改变计划的审批状态，也没有修改会话日志。
 - **真实重载与计划写入（耗时版）：** 先停用再启用主机端插件后，DSH 成功接受了包含 `estimateMinutes`、`approval:"approved"` 和步骤详情的真实五步计划。
-- **真实窗口验收（耗时版）：** 右侧栏实际显示「预计 10 分钟」「已用 11 分 48 秒」「超时 1 分 49 秒」及真实超时原因；下一步活动步骤在观察期间从 `21 秒` 增长到 `23 秒`，证明没有新工具事件时计时也在刷新。状态、详情和进度均保持正常。截图来自真实 DSH 窗口的中文界面：[耗时验收](docs/plan-tree-timing.zh.png)、[步骤详情验收](docs/plan-tree-expanded.zh.png)。
+- **真实窗口验收（耗时版）：** 右侧栏实际显示「预计 10 分钟」「已用 11 分 48 秒」「超时 1 分 49 秒」及真实超时原因；下一步活动步骤在观察期间从 `21 秒` 增长到 `23 秒`，证明没有新工具事件时计时也在刷新。状态、详情和进度均保持正常。
 
 **2026-12-19 确认流程版实测：** 运行中热重载后新提示词已生效，真实提交并获批了四步计划；实际窗口只显示本插件的「任务计划」页签。没有在用户正在使用的对话里故意留下 `pending` 或 `blocked` 计划来演示拒绝路径，相关拒绝/放行逻辑由真实插件入口的单元与宿主测试覆盖。你是否确认由模型理解你的答复，守卫只能强制记录下来的状态，不能验证答复本身是否真实发生。
 
@@ -382,7 +394,7 @@ dsh-plan-tree/
 │  └─ guard.js              # 先计划、已确认范围、受阻授权闸门
 ├─ locale/                  # 插件管理页本地化元数据
 ├─ scripts/verify-session.mjs
-├─ test/                    # 58 个 node:test 用例
+├─ test/                    # 65 个 node:test 用例
 └─ docs/DESIGN.md           # 架构、状态机、契约与权衡
 ```
 

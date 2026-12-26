@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Árbol de plan de tareas",
-    "description": "Descubre cómo piensa ejecutar la tarea la IA: un árbol de plan en directo y desplegable en la barra lateral derecha muestra los pasos, las herramientas y la acción actual. Confirma una sola vez antes de empezar; después avanzará dentro del enfoque aprobado y solo volverá a preguntar si hay una desviación importante o falta algún recurso."
+    "description": "Muestra el enfoque previsto en un árbol de plan en directo y solo empieza después de tu confirmación. Aunque DSH tenga permisos completos, las herramientas de trabajo siguen bloqueadas hasta aprobar el plan y vuelven a cerrarse ante una desviación importante o si faltan requisitos. En tareas de código, primero se revisan implementaciones, dependencias, herramientas y capacidades de DSH existentes para reutilizarlas en lugar de reinventar la rueda."
   }
 }
